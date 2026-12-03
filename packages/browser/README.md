@@ -26,6 +26,55 @@ identify('user-42', { email: 'a@b.co' });
 
 Typed events: `declare module '@tasalio/browser' { interface TasalioEvents { signed_up: { plan: string } } }`.
 
+## API
+
+| | |
+| --- | --- |
+| `track(name, props)`, `page()` | An event; a page view by hand (single-page routers are followed already) |
+| `identify(userId, traits)`, `setTraits`, `unsetTraits` | Who is using the app; earlier anonymous events join them |
+| `reset()` | On logout: a new device and session, no user, no registered properties, in every tab |
+| `register(props)`, `registerOnce`, `unregister` | Properties on every later event, kept across reloads and shared by tabs |
+| `captureException(error)`, `captureMessage(text, level)` | Errors and messages by hand |
+| `setUser`, `setTag(s)`, `setContext`, `addBreadcrumb`, `withScope(fn)` | Context for the errors that follow |
+| `optIn()`, `optOut()` | Consent (below) |
+| `flush()`, `close(timeoutMs)` | Send what is queued now; stop. Page exit sends by itself |
+| `getDeviceId()`, `getSessionId()`, `getReplayId()` | To join your own data |
+
+## Options
+
+Unknown options and wrong types are logged and ignored; nothing throws.
+
+| Option | Default | |
+| --- | --- | --- |
+| `key` | | The project's public key `tsl_pk_…` |
+| `host` | `https://in.tasalio.com` | Ingest, or a first-party proxy path such as `/t` |
+| `enabled` | `true` | `false` makes the SDK inert |
+| `debug` | `false` | Logs every drop, hold, retry and response to the console |
+| `release`, `environment` | none, `production` | Match source maps by release |
+| `errors`, `events` | `true` | Turn either kind off |
+| `errorSampleRate`, `eventSampleRate`, `tracesSampleRate` | `1` | Errors per occurrence, events per person |
+| `consent` | `granted` | `pending` sends without identity until `optIn()` |
+| `cookielessMode` | `on_reject` | `always` stores nothing; `never` sends no events until consent is granted (errors go unless it is denied) |
+| `respectDoNotTrack` | `false` | Global Privacy Control and Do Not Track count as a refusal |
+| `persistence` | `localStorage+cookie` | Or `cookie`, `localStorage`, `memory` |
+| `crossSubdomainCookie` | `false` | One identity across `app.` and `www.` |
+| `sessionTimeoutMs`, `sessionMaxMs` | 30 min, 24 h | |
+| `autocapture` | `false` | `$autocapture` for clicks on links, buttons and form controls |
+| `filterBots` | `true` | Drop events from crawlers and automated browsers (errors stay) |
+| `sendDefaultPii` | `false` | For servers; the browser sends no cookies, bodies or headers either way |
+| `redactedKeys` | | Added to the built-in list of keys whose values become `[Filtered]` |
+| `ignoreErrors` | | Strings or patterns matched against type and message |
+| `beforeSend`, `beforeTrack`, `beforeBreadcrumb` | | Change a record, or return `null` to drop it |
+| `tracePropagationTargets` | your own origin | Where `traceparent` and `baggage` go |
+| `integrations`, `defaultIntegrations` | | Add integrations; `false` drops the defaults |
+| `flushAt`, `flushIntervalMs` | `20`, `5000` | When a send starts |
+| `maxQueueSize`, `requestTimeoutMs`, `shutdownTimeoutMs` | `1000`, `10000`, `2000` | |
+| `logger`, `transport` | the console, `fetch` | |
+
+Replay (`replay({...})`): `sampleRate`, `onErrorSampleRate` (default 1: the last minute before an error), `minimumDurationMs` (5000), `maskAllText`, `blockSelector` (with `.tsl-block`), `maskSelector` (with `.tsl-mask`). Every input value is masked, always. A selector the browser cannot parse turns replay off with a warning, so masking never silently loses a rule.
+
+A page never notices a failing ingest: down, slow, 500, 429, 413, reset or garbage, calls return at once and nothing throws. Each client also stops at 10 events and 10 errors a second after a burst of 100, so a render loop cannot flood a project; `debug: true` says when it happens.
+
 ## For coding agents (AGENTS.md)
 
 ```md
@@ -51,20 +100,20 @@ To call the SDK before it has loaded, use the stub: it queues calls in `Tasalio.
 
 ```html
 <script>
-!function(w,d,s){w.Tasalio=w.Tasalio||{q:[]};["init","track","identify","page","setUser","reset","captureException","captureMessage","optIn","optOut"].forEach(function(m){Tasalio[m]=Tasalio[m]||function(){Tasalio.q.push([m].concat([].slice.call(arguments)))}});s=d.createElement("script");s.async=!0;s.crossOrigin="anonymous";s.integrity="sha384-...";s.src="https://in.tasalio.com/sdk/0.1.0/tasalio.min.js";d.head.appendChild(s)}(window,document);
+!function(w,d,s){w.Tasalio=w.Tasalio||{q:[]};["init","track","identify","page","setUser","reset","captureException","captureMessage","optIn","optOut"].forEach(function(m){Tasalio[m]=Tasalio[m]||function(){Tasalio.q.length<500&&Tasalio.q.push([m].concat([].slice.call(arguments)))}});s=d.createElement("script");s.async=!0;s.crossOrigin="anonymous";s.integrity="sha384-...";s.src="https://in.tasalio.com/sdk/0.1.0/tasalio.min.js";d.head.appendChild(s)}(window,document);
 Tasalio.init({ key: "tsl_pk_..." });
 </script>
 ```
 
 ## Content Security Policy
 
-One directive, nothing else (no `worker-src`, no `script-src` for the npm package):
+The npm package needs one directive (no `worker-src`, no `unsafe-eval`, no inline styles):
 
 ```
 connect-src 'self' https://in.tasalio.com
 ```
 
-With a proxy (below) it is just `'self'`.
+With a proxy (below) it is just `'self'`. The script tag also needs `script-src https://in.tasalio.com`; with a nonce policy, put the nonce on the tag (and on the stub's inline script) and the replay recorder it loads carries the same nonce.
 
 ## First-party proxy
 
@@ -80,3 +129,24 @@ Serve ingest from your own domain so ad blockers leave it alone, then `init({ ke
   ```nginx
   location /t/ { proxy_pass https://in.tasalio.com/; proxy_set_header Host in.tasalio.com; proxy_ssl_server_name on; }
   ```
+
+## Overhead
+
+`node scripts/bench-browser.mjs` in the repository, headless Chromium on an Apple M-series laptop, the script-tag build:
+
+| | |
+| --- | --- |
+| `track()` | 34 µs a call |
+| `captureException()` | 24 µs a call |
+| `console.log` with a 2,000-item object, breadcrumbs on | +213 µs a call (the object is read 3 levels deep and 200 characters a string) |
+| Send path | 10 µs of CPU a record (serialise, gzip, send) |
+| Queue at its cap | about 1 MB for 1,000 records of 1 KB |
+
+The bundle sizes are checked in CI: 18 KB gzipped for `init` with errors, 19 KB for the script tag, 25 KB more for replay, loaded only when a session is recorded.
+
+## Support
+
+- Browsers with ES2020: Chrome and Edge 80, Firefox 78, Safari 14, and newer. CI parses every build as ES2020 and runs the tests in Chromium, Firefox and WebKit. Replay also needs `CompressionStream` (Chrome 80, Firefox 113, Safari 16.4); without it, replay stays off and the rest works.
+- React 18 and 19, Vue 3.3+, Angular 18+.
+- Before 1.0 a minor release may change the public API, and the changelog lists each change. From 1.0, semver: a breaking change only in a major release.
+
