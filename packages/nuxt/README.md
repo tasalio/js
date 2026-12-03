@@ -28,4 +28,6 @@ A plain Nitro app adds the same plugin with one file, `plugins/tasalio.ts`:
 export { default } from '@tasalio/nuxt/server';
 ```
 
-On Vercel, Netlify, Cloudflare and other serverless or edge presets, records are flushed through the platform's `waitUntil` before the function freezes.
+On Vercel, Netlify, Cloudflare and other serverless or edge presets, records are flushed through the platform's `waitUntil` before the function freezes; on a long-running Node server they are sent in the background.
+
+Supported: Nuxt 3.7 and 4, plain Nitro apps, Node `^22.22.0 || >=24.13.0`. Before 1.0 a minor release may change the API; see the changelog.

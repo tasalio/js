@@ -18,6 +18,8 @@ init({ key: import.meta.env.VITE_TASALIO_KEY }); // the public key
 hydrateRoot(document, <HydratedRouter onError={onError} />);
 ```
 
-Run `npx react-router reveal` first if your app has no entry files. Errors are reported once, on the side that threw: not redirects, 4xx responses or aborted requests. Server code imports `logger`, `startSpan` and the rest of `@tasalio/node` from `@tasalio/react-router`; browser code imports `track`, `identify` and the rest of `@tasalio/browser` from `@tasalio/react-router/client`. Requests are scoped per request on Node servers (`react-router-serve`, Express).
+Run `npx react-router reveal` first if your app has no entry files. Errors are reported once, on the side that threw: not redirects, 4xx responses or aborted requests. Server code imports `logger`, `startSpan` and the rest of `@tasalio/node` from `@tasalio/react-router`; browser code imports `track`, `identify` and the rest of `@tasalio/browser` from `@tasalio/react-router/client`. Requests are scoped per request on Node servers (`react-router-serve`, Express) and on Vercel's and Netlify's Node functions, which flush through `waitUntil`. On Cloudflare Workers, wrap the request handler in `workers/app.ts`: `export default { fetch: withTasalio((request, env, ctx) => requestHandler(request, { cloudflare: { env, ctx } })) }`.
+
+Supported: React Router 7.9 and later, Node `^22.22.0 || >=24.13.0`. Before 1.0 a minor release may change the API; see the changelog.
 
 **Remix.** Remix 2 apps move to React Router 7 (the official upgrade path) and then use this package.

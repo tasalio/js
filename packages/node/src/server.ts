@@ -482,7 +482,8 @@ export function flushIfServerless(c: ServerClient | undefined, rest: unknown[] =
 export function wrapFetch<H extends Handler>(client: (rest: unknown[]) => ServerClient | undefined, handler: H): H {
   return (async (request: Request, ...rest: unknown[]) => {
     const c = client(rest);
-    if (!c?.d) return handler(request, ...rest);
+    // Already inside a request the http integration opened: one scope and one span per request.
+    if (!c?.d || c.als?.getStore()) return handler(request, ...rest);
     return c.request({ method: request.method, url: request.url, headers: (n) => request.headers.get(n) }, async (finish) => {
       let res: Response;
       try {

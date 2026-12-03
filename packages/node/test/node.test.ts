@@ -325,3 +325,13 @@ describe('a failing ingest never reaches the app', () => {
     ingest.server.close();
   });
 });
+
+it('withTasalio inside a request the http integration opened adds no second scope or span', async () => {
+  start();
+  const handler = sdk.withTasalio(async () => new Response('inner'));
+  const { server, url } = await listen(async (_req, res) => res.end(await (await handler(new Request('https://app.test/inner'))).text()));
+  expect(await (await fetch(`${url}/outer`)).text()).toBe('inner');
+  server.close();
+  await sdk.flush();
+  expect(spans().filter((s) => s['kind'] === 2).map((s) => s['name'])).toEqual(['GET /outer']);
+});
