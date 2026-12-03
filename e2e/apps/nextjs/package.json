@@ -1,0 +1,13 @@
+{
+  "name": "e2e-nextjs",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@tasalio/nextjs": "workspace:*",
+    "@tasalio/node": "workspace:*",
+    "next": "^16.5.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": { "@types/react": "^19.0.0", "typescript": "^6.0.3" }
+}

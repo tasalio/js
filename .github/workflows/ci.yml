@@ -26,10 +26,12 @@ jobs:
       - run: pnpm attw
 
   spec:
-    # tasalio/spec is private: this job needs a SPEC_TOKEN secret with read access to it.
+    # tasalio/spec is private: the copy check and the e2e apps (against its mock ingest) need a SPEC_TOKEN secret.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - if: env.HAS_SPEC_TOKEN != 'true'
+        run: echo "::warning::SPEC_TOKEN is not set, so the spec copy check and the e2e apps were skipped"
       - if: env.HAS_SPEC_TOKEN == 'true'
         uses: actions/checkout@v5
         with:
@@ -38,5 +40,16 @@ jobs:
           token: ${{ secrets.SPEC_TOKEN }}
       - if: env.HAS_SPEC_TOKEN == 'true'
         run: tasalio-spec/bin/sync --check .
-      - if: env.HAS_SPEC_TOKEN != 'true'
-        run: echo "::warning::SPEC_TOKEN is not set, so the vendored spec copy was not checked against tasalio/spec"
+      - if: env.HAS_SPEC_TOKEN == 'true'
+        uses: pnpm/action-setup@v4
+      - if: env.HAS_SPEC_TOKEN == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - if: env.HAS_SPEC_TOKEN == 'true'
+        run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium && pnpm build
+      - if: env.HAS_SPEC_TOKEN == 'true'
+        run: pnpm e2e
+        env:
+          TASALIO_SPEC: ${{ github.workspace }}/tasalio-spec

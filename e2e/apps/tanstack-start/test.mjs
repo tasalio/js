@@ -1,0 +1,32 @@
+// TanStack Start: request and server function middleware, the client SDK, and the page's trace on the server error.
+import { chromium } from 'playwright';
+import { assert, find, freePort, INGEST, run, start, stop } from '../../lib.mjs';
+
+const env = { INGEST, VITE_INGEST: INGEST, TASALIO_KEY: 'tsl_sk_e2e' };
+await run('npx', ['vite', 'build', '--logLevel', 'warn'], { env });
+const port = await freePort();
+const server = await start('npx', ['vite', 'preview', '--port', String(port), '--strictPort'], { env, ready: /Local:/ });
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage();
+  await page.goto(`http://localhost:${port}/`);
+  await page.click('#buy');
+  await page.waitForSelector('#status:text("failed")');
+  assert.equal((await fetch(`http://localhost:${port}/api/boom`)).status, 500);
+  await page.close({ runBeforeUnload: true });
+
+  const view = await find('/v1/batch', (e) => e.name === '$pageview', 'a $pageview');
+  assert.equal(view.context?.$route ?? view.payload?.$route ?? '/', '/');
+  await find('/v1/batch', (e) => e.name === 'bought' && e.device_id === view.device_id, 'the bought event');
+  const started = await find('/v1/errors', (e) => e.exceptions[0].value === 'checkout started', 'the browser message');
+  const fn = await find('/v1/errors', (e) => e.exceptions[0].value === 'server function failed', 'the server function error');
+  assert.equal(fn.mechanism.type, 'tanstack_start.server_fn');
+  assert.equal(fn.trace_id, started.trace_id, 'the server function error joins the page trace');
+  assert.equal(fn.device_id, view.device_id);
+  const route = await find('/v1/errors', (e) => e.exceptions[0].value === 'server route failed', 'the server route error');
+  assert.equal(route.mechanism.type, 'tanstack_start.request');
+  console.log('tanstack-start: client events, server function and server route errors, the page trace on the server');
+} finally {
+  await browser.close();
+  stop(server);
+}
