@@ -1,9 +1,11 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { createServerFn, useServerFn } from '@tanstack/react-start';
+import { logger } from '@tasalio/tanstack-start';
 import { captureMessage, track } from '@tasalio/tanstack-start/client';
 import { useState } from 'react';
 
 const charge = createServerFn({ method: 'POST' }).handler(async () => {
+  logger.info('charging card');
   throw new Error('server function failed');
 });
 

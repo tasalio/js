@@ -1,0 +1,72 @@
+# @tasalio/browser
+
+Errors, product analytics, web analytics, replay and web vitals for the browser. MIT.
+
+```sh
+npm i @tasalio/browser
+```
+
+```ts
+import { init, track, identify } from '@tasalio/browser';
+
+init({ key: 'tsl_pk_...' }); // the project's public key; a secret tsl_sk_ key is refused here
+track('signed_up', { plan: 'pro' });
+identify('user-42', { email: 'a@b.co' });
+```
+
+`init` turns on page views (with `$route`, scroll depth and engagement), uncaught errors and rejections, breadcrumbs, trace headers to your own origin, and click events (`data-tasalio-event`, `$download`, `$outbound_click`, `$rageclick`, `$deadclick`). `createClient()` starts with none of them, for the smallest bundle.
+
+| Import | What |
+| --- | --- |
+| `@tasalio/browser/react` | `ErrorBoundary`, `reactErrorHandler()` for `createRoot`, `TasalioProvider`, `useTasalio`, `reactRouter(router)`, `tanstackRouter(router)` |
+| `@tasalio/browser/vue` | `app.use(tasalio, { router })`: component errors and route page views |
+| `@tasalio/browser/replay` | `init({ integrations: [replay({ sampleRate: 0.1, onErrorSampleRate: 1 })] })`; the recorder loads on demand |
+| `@tasalio/browser/web-vitals` | `webVitals()`: LCP, INP (with the blocking script), CLS, FCP, TTFB |
+
+Typed events: `declare module '@tasalio/browser' { interface TasalioEvents { signed_up: { plan: string } } }`.
+
+## For coding agents (AGENTS.md)
+
+```md
+Tasalio is installed with @tasalio/browser. Call init({ key: import.meta.env.VITE_TASALIO_KEY }) once at startup,
+before rendering. Use track(name, props) for product events and identify(userId, traits) after login; reset() on logout.
+With React 19 pass reactErrorHandler() to createRoot's onUncaughtError and onCaughtError.
+```
+
+## Script tag
+
+```html
+<script src="https://in.tasalio.com/sdk/0.1.0/tasalio.min.js" data-key="tsl_pk_..." data-replay
+  integrity="sha384-..." crossorigin="anonymous" async></script>
+```
+
+Every `data-*` attribute is an `init` option (`data-flush-interval-ms="1000"`). The install guide prints the `integrity` hash for each version; compute it yourself with `openssl dgst -sha384 -binary tasalio.min.js | openssl base64 -A`. To call the SDK before it has loaded, put the stub first; queued calls run in order once it arrives:
+
+```html
+<script>window.Tasalio=window.Tasalio||{q:[]};["init","track","identify","page","captureException"].forEach(function(m){Tasalio[m]=Tasalio[m]||function(){Tasalio.q.push([m].concat([].slice.call(arguments)))}});</script>
+```
+
+## Content Security Policy
+
+One directive, nothing else (no `worker-src`, no `script-src` for the npm package):
+
+```
+connect-src 'self' https://in.tasalio.com
+```
+
+With a proxy (below) it is just `'self'`.
+
+## First-party proxy
+
+Serve ingest from your own domain so ad blockers leave it alone, then `init({ key, host: '/t' })`.
+
+- Next.js: `withTasalio(config, { tunnelRoute: '/t' })` from `@tasalio/nextjs`.
+- Vercel (`vercel.json`): `{ "rewrites": [{ "source": "/t/:path*", "destination": "https://in.tasalio.com/:path*" }] }`
+- Cloudflare Workers:
+  ```js
+  export default { fetch: (req) => { const u = new URL(req.url); return u.pathname.startsWith('/t/') ? fetch('https://in.tasalio.com' + u.pathname.slice(2) + u.search, req) : fetch(req); } };
+  ```
+- nginx:
+  ```nginx
+  location /t/ { proxy_pass https://in.tasalio.com/; proxy_set_header Host in.tasalio.com; proxy_ssl_server_name on; }
+  ```

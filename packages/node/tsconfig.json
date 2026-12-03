@@ -1,1 +1,1 @@
-{ "extends": "../../tsconfig.base.json", "compilerOptions": { "types": ["node"], "paths": { "@tasalio/node": ["./src/index.ts"] } }, "include": ["src"] }
+{ "extends": "../../tsconfig.base.json", "compilerOptions": { "types": ["node"], "paths": { "@tasalio/node": ["./src/index.ts"], "@tasalio/core/*": ["../core/src/*"] } }, "include": ["src"] }
