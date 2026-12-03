@@ -18,7 +18,7 @@ try {
   const error = await find('/v1/errors', (e) => e.exceptions[0].value === 'payment declined', 'the Fastify error');
   assert.equal(error.trace_id, trace);
   assert.equal(error.device_id, 'dev-1');
-  assert.equal(error.mechanism.type, 'fastify');
+  assert.equal(error.mechanism.type, 'framework');
   assert.ok(error.exceptions[0].stack.some((f) => f.context_line?.includes('payment declined')), 'source context on the frame');
   const event = await find('/v1/batch', (e) => e.name === 'order_viewed', 'the event');
   assert.equal(event.device_id, 'dev-1');

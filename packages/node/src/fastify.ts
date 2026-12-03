@@ -18,7 +18,7 @@ export const tasalioFastify = Object.assign(
     });
     app.addHook('onError', (_req, reply, error, next) => {
       const status = Number((error as { statusCode?: unknown })?.statusCode ?? reply.statusCode);
-      if (!(status >= 400 && status < 500)) captureException(error, { handled: false, mechanism: 'fastify' });
+      if (!(status >= 400 && status < 500)) captureException(error, { handled: false, mechanism: 'framework' });
       next();
     });
     done();

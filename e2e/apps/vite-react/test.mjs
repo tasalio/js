@@ -33,7 +33,7 @@ try {
   assert.equal(server_.device_id, view.device_id, 'server error carries the browser device');
   assert.equal(server_.session_id, view.session_id, 'server error carries the browser session');
   assert.equal(server_.trace_id, crash.trace_id, 'server error joins the page trace');
-  assert.equal(server_.mechanism.type, 'express');
+  assert.equal(server_.mechanism.type, 'framework');
   const span = await find('/v1/traces', (s) => s.name === 'GET /api/fail', 'the SERVER span named by route');
   assert.equal(span.traceId, crash.trace_id);
   assert.equal(span.status.code, 2);

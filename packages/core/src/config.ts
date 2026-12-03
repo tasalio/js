@@ -26,7 +26,7 @@ export function apply(c: Core, body: Props): void {
   const d = c.d;
   if (!d) return;
   const min = body['min_sdk_version'];
-  const wanted = typeof min === 'string' ? min : isObj(min) ? str(min[c.lib] ?? '') : '';
+  const wanted = isObj(min) ? str(min[c.lib] ?? '') : '';
   const off = body['enabled'] === false;
   if (off || (wanted && newer(wanted, c.version))) {
     if (!off) c.log.warn(`this SDK (${c.lib} ${c.version}) is below the project's minimum version ${wanted} and sends nothing; please upgrade`);

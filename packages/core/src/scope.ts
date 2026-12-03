@@ -12,6 +12,8 @@ export interface Trace {
   /** the remote parent span id */
   p?: string;
   sampled?: boolean;
+  /** `ot=th:<hex>` when this process sampled the root at a rate below 1 (spec section 10.2). */
+  ts?: string;
 }
 
 export const newTrace = (sampled?: boolean): Trace => ({ t: hex(16), s: hex(8), ...(sampled === undefined ? {} : { sampled }) });

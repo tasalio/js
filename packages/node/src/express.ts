@@ -14,7 +14,7 @@ export function setupExpressErrorHandler(app: { use(handler: ErrorHandler): unkn
 export function expressErrorHandler(): ErrorHandler {
   return (error, _req, res, next) => {
     const status = Number((error as { status?: unknown; statusCode?: unknown })?.status ?? (error as { statusCode?: unknown })?.statusCode ?? 500);
-    if (getClient() && !(status >= 400 && status < 500)) captureException(error, { handled: false, mechanism: 'express' });
+    if (getClient() && !(status >= 400 && status < 500)) captureException(error, { handled: false, mechanism: 'framework' });
     next(error);
   };
 }

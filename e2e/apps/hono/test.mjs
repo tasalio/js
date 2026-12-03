@@ -21,7 +21,7 @@ try {
   assert.equal(event.device_id, 'dev-2');
   assert.equal(event.session_id, 'ses-2');
   const error = await find('/v1/errors', (e) => e.exceptions[0].value === 'hono exploded', 'the Hono error');
-  assert.equal(error.mechanism.type, 'hono');
+  assert.equal(error.mechanism.type, 'framework');
   assert.equal(error.device_id, 'dev-2');
   console.log('hono: route-named spans, child and outgoing spans, propagation, identity from cookies, errors');
 } finally {

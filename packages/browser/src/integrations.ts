@@ -2,7 +2,7 @@ import { track } from '@tasalio/core/client';
 import { capture, installNoise, parseStack, type Exception } from '@tasalio/core/errors';
 import type { Integration } from '@tasalio/core/options';
 import { newTrace } from '@tasalio/core/scope';
-import { baggage, propagates, rootSampled, traceparent } from '@tasalio/core/trace';
+import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { cut, hex, isObj, now, str, uuid, type Props } from '@tasalio/core/util';
 import type { BrowserClient } from './client';
 import { onNavigate, onRequest } from './patch';
@@ -44,7 +44,7 @@ export const pageviews = (): Integration =>
       path = location.pathname;
       c.pv = uuid();
       depth = 0;
-      c.page.trace = newTrace(rootSampled(newTrace(), c.o.tracesSampleRate));
+      c.page.trace = sample(newTrace(), c.o.tracesSampleRate);
       const props: Props = { $pageview_id: c.pv, $navigation_type: type };
       if (document.querySelector('[data-tasalio-404]')) props['$not_found'] = true;
       track(c, '$pageview', props, undefined, true);
@@ -178,6 +178,7 @@ export const tracing = (): Integration =>
         headers: {
           traceparent: traceparent(c.page.trace, hex(8)),
           baggage: baggage('', { device_id: ids.device_id, session_id: ids.session_id, replay_id: c.identified ? c.replayId : undefined }),
+          ...(c.page.trace.ts ? { tracestate: c.page.trace.ts } : {}),
         },
       };
     }),

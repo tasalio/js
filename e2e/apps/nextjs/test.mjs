@@ -23,7 +23,7 @@ try {
   assert.equal(failed.trace_id, started.trace_id, 'the server error joins the page trace');
   assert.equal(failed.device_id, view.device_id);
   assert.equal(failed.session_id, view.session_id);
-  assert.equal(failed.mechanism.type, 'nextjs');
+  assert.equal(failed.mechanism.type, 'framework');
   assert.equal(failed.tags['next.route_type'], 'route');
   await find('/v1/errors', (e) => e.exceptions?.[0]?.value === 'server component failed' && e.tags['next.route_type'] === 'render', 'the server component error');
   await find('/v1/traces', (s) => s.traceId === started.trace_id && s.kind === 2, 'the SERVER span on the page trace');

@@ -10,7 +10,7 @@ const component = (info?: { componentStack?: string | null }) => ({ react: { com
  */
 export function reactErrorHandler(fn?: (error: unknown, info: ErrorInfo) => void) {
   return (error: unknown, info: ErrorInfo) => {
-    captureException(error, { handled: false, mechanism: 'react', context: component(info) });
+    captureException(error, { handled: false, mechanism: 'framework', context: component(info) });
     fn?.(error, info);
   };
 }
@@ -28,7 +28,7 @@ export class ErrorBoundary extends Component<BoundaryProps, { error: unknown; fa
     return { error, failed: true };
   }
   override componentDidCatch(error: unknown, info: ErrorInfo) {
-    captureException(error, { handled: true, mechanism: 'react.error_boundary', context: component(info) });
+    captureException(error, { handled: true, mechanism: 'framework', context: component(info) });
     this.props.onError?.(error, info);
   }
   override render() {

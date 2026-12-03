@@ -14,6 +14,14 @@ export const traceparent = (t: Trace, span = t.s): string => `00-${t.t}-${span}-
 /** The sampled flag a new root gets: deterministic by trace id (spec section 18). */
 export const rootSampled = (t: Trace, rate: number): boolean => rate >= 1 || (rate > 0 && fnv(t.t) < rate);
 
+/** Decides a root that has no sampled flag yet; below rate 1 its OpenTelemetry threshold goes in `tracestate` (spec section 10.2). */
+export function sample(t: Trace, rate: number): Trace {
+  if (t.sampled !== undefined) return t;
+  t.sampled = rootSampled(t, rate);
+  if (rate > 0 && rate < 1) t.ts = `ot=th:${((2 - rate) * 2 ** 56).toString(16).slice(1).replace(/0+$/, '')}`;
+  return t;
+}
+
 export function parseBaggage(v: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   for (const part of str(Array.isArray(v) ? v.join(',') : v ?? '').split(',')) {

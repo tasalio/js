@@ -14,6 +14,6 @@ export function init(options: BrowserOptions = {}) {
 /** In error.tsx and global-error.tsx: `useReportError(error)`. */
 export function useReportError(error: Error & { digest?: string }): void {
   useEffect(() => {
-    captureException(error, { handled: false, mechanism: 'nextjs.error_boundary', tags: error.digest ? { digest: error.digest } : undefined });
+    captureException(error, { handled: false, mechanism: 'framework', tags: error.digest ? { digest: error.digest } : undefined });
   }, [error]);
 }

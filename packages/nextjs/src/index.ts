@@ -58,7 +58,7 @@ export async function onRequestError(error: unknown, request: RequestInfo, conte
   c.withScope((scope) => {
     c.adopt(scope, (n) => request.headers[n], { method: request.method, url: request.path.split('?')[0] });
     scope.route = context.routePath;
-    sdk.captureException(error, { handled: false, mechanism: 'nextjs', tags: { 'next.router': context.routerKind, 'next.route_type': context.routeType } });
+    sdk.captureException(error, { handled: false, mechanism: 'framework', tags: { 'next.router': context.routerKind, 'next.route_type': context.routeType } });
   }, c.fresh());
   await sdk.flush(2000);
 }

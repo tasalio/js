@@ -56,7 +56,7 @@ describe('browser fixtures', () => {
   for (const s of scenarios(['common', 'browser', 'consent', 'replay', 'config'])) {
     const test = skip[s.name] ? it.skip : it;
     test(s.name, async () => {
-      const ingest = new Ingest(s.respond, { body: s.config, status: s.configStatus });
+      const ingest = new Ingest(s.respond, { body: s.config, status: s.configStatus, lib: 'tasalio-browser' });
       const logged: string[] = [];
       const logger = { debug: () => logged.push('debug'), warn: () => logged.push('warn'), error: () => logged.push('error'), info: () => logged.push('info'), log: () => logged.push('info') };
       const o = options(s.options);
