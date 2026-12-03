@@ -83,8 +83,9 @@ export function fnv(unit: string): number {
 export const sampled = (rate: number, unit?: string): boolean =>
   rate >= 1 || (rate > 0 && (unit === undefined ? Math.random() : fnv(unit)) < rate);
 
+/** A timer that keeps a Node process alive no longer than it would anyway, and stays outside zone.js. */
 export function timer(fn: () => void, ms: number): ReturnType<typeof setTimeout> {
-  const t = setTimeout(fn, ms);
+  const t = (((globalThis as { __zone_symbol__setTimeout?: typeof setTimeout }).__zone_symbol__setTimeout ?? setTimeout) as typeof setTimeout)(fn, ms);
   (t as { unref?: () => void }).unref?.();
   return t;
 }

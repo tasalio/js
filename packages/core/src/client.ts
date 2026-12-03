@@ -5,7 +5,7 @@ import { clean } from './normalize';
 import { COMMON, patterns, resolve, type CommonOptions, type Integration, type Pattern } from './options';
 import type { Scope } from './scope';
 import { describeDrop, parseTraits, validId } from './traits';
-import { iso, isObj, sampled, str, uuid, within, type Props } from './util';
+import { iso, isObj, now, sampled, str, uuid, within, type Props } from './util';
 
 export interface Actor {
   user_id?: string;
@@ -63,6 +63,7 @@ export abstract class Core {
   readonly recent = new Map<string, number>();
   private listeners = new Map<string, Listener[]>();
   private teardowns = new Map<string, (() => void) | void>();
+  private tokens = new Map<Category, [left: number, at: number]>();
 
   constructor(
     input: unknown,
@@ -104,6 +105,8 @@ export abstract class Core {
       online: () => this.online(),
       changed: () => this.queueChanged(),
     });
+    // A client queue is persisted in the app's own storage, which it shares with the app.
+    if (client) this.d.maxBytes = 1 << 20;
   }
 
   /** Installs integrations and asks for remote config. Called by the runtime once it is ready. */
@@ -197,6 +200,10 @@ export abstract class Core {
       }
     }
     if (!sampled(rate, unit)) return d.count('sample_rate', category), false;
+    if (!this.spend(category)) {
+      this.log.warn(`more than 10 ${category}s a second: dropped. A loop in the app?`, 'ratelimit');
+      return d.count('ratelimit', category), false;
+    }
     let s: string;
     try {
       s = JSON.stringify(r);
@@ -207,6 +214,17 @@ export abstract class Core {
     if (!d.push(category, s)) return false;
     this.emit(category, r);
     d.schedule(category === 'error' || d.size >= this.o.flushAt ? 0 : this.o.flushIntervalMs);
+    return true;
+  }
+
+  /** A client sends at most 10 events and 10 errors a second, in bursts of up to 100, so a runaway loop costs neither the page nor the project. */
+  private spend(c: Category): boolean {
+    if (!this.client || (c !== 'event' && c !== 'error')) return true;
+    const t = now();
+    const [left, at] = this.tokens.get(c) ?? [100, t];
+    const have = Math.min(100, left + (t - at) / 100);
+    if (have < 1) return false;
+    this.tokens.set(c, [have - 1, t]);
     return true;
   }
 
