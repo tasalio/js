@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "paths": {
+      "@tasalio/browser": ["../browser/src/index.ts"],
+      "@tasalio/browser/vue": ["../browser/src/vue.ts"],
+      "@tasalio/node": ["../node/src/index.ts"]
+    }
+  },
+  "include": ["src"]
+}
