@@ -188,3 +188,32 @@ it('fetch over XMLHttpRequest sends one traceparent and one breadcrumb', async (
     for (const k of ['window', 'XMLHttpRequest', 'fetch']) delete g[k];
   }
 });
+
+it('a failing ingest never reaches the app: down, slow, 500, 429, 413, garbage', async () => {
+  const faults = [
+    () => Promise.reject(new TypeError('Network request failed')),
+    () => new Promise<Response>(() => undefined),
+    async () => new Response('oops', { status: 500 }),
+    async () => new Response('', { status: 429 }),
+    async () => new Response('', { status: 413 }),
+    async () => new Response('\u0000{', { status: 200 }),
+  ];
+  const unhandled: unknown[] = [];
+  const catcher = (e: unknown) => unhandled.push(e);
+  process.on('unhandledRejection', catcher);
+  try {
+    for (const transport of faults) {
+      const c = sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport, flushIntervalMs: 50 }, storage, {}, []);
+      await c.loaded;
+      const t = performance.now();
+      for (let i = 0; i < 50; i++) (sdk.track('fault', { i }), sdk.captureException(new Error(`f ${i}`)));
+      expect(performance.now() - t).toBeLessThan(250);
+      await Promise.race([sdk.flush(), new Promise((r) => setTimeout(r, 200))]);
+      await relaunch();
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', catcher);
+  }
+});
