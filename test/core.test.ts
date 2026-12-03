@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { decide, held, retryAfter } from '../packages/core/src/decide';
 import { Dispatcher, type DispatcherOptions, type Reply, type Send } from '../packages/core/src/dispatcher';
 import { Log } from '../packages/core/src/log';
-import { parseStack } from '../packages/core/src/errors';
+import { installNoise, parseStack, type Exception } from '../packages/core/src/errors';
 import * as L from '../packages/core/src/limits';
 import { newTrace } from '../packages/core/src/scope';
 import { sample } from '../packages/core/src/trace';
@@ -138,5 +138,23 @@ describe('dispatcher', () => {
     await d.flush();
     const wait = (d as unknown as { until: Map<string, number> }).until.get('event')! - Date.now();
     expect(wait).toBeGreaterThan(4500);
+  });
+});
+
+describe('debug ids (spec section 24)', () => {
+  it('reads _debugIds (Turbopack), with ours first for the same file', () => {
+    const g = globalThis as Record<string, unknown>;
+    let hook!: (list: unknown) => void;
+    installNoise({ on: (_: string, fn: (list: unknown) => void) => (hook = fn) } as never);
+    g['_debugIds'] = { 'Error\n    at x (https://a.test/_next/static/chunks/a.js:1:1)': 'turbo-a', 'Error\n    at x (https://a.test/b.js:1:1)': 'turbo-b' };
+    g['_tasalioDebugIds'] = { 'Error\n    at y (https://a.test/b.js:1:5)': 'ours-b' };
+    try {
+      const list: Exception[] = [{ type: 'Error', value: 'x', stack: [{ file: 'https://a.test/_next/static/chunks/a.js' }, { file: 'https://a.test/b.js' }] } as Exception];
+      hook(list);
+      expect(list[0]!.stack.map((f) => f.debug_id)).toEqual(['turbo-a', 'ours-b']);
+    } finally {
+      delete g['_debugIds'];
+      delete g['_tasalioDebugIds'];
+    }
   });
 });

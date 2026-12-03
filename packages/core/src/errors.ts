@@ -204,12 +204,15 @@ export function captureMessage(c: Core, message: unknown, level?: unknown, hint?
   return typeof message === 'string' && message ? capture(c, undefined, { ...h, level: lvl }, message) : (c.log.warn('captureMessage needs a message'), '');
 }
 
-/** Debug ids on frames from `_tasalioDebugIds` or `_sentryDebugIds` (spec section 24), and known noise and `ignoreErrors` dropped before the hook (spec section 7.3). */
+/** The debug-id registries, stack to id, merged so that for one file ours wins over Sentry's, and Sentry's over Turbopack's (spec section 24). */
+export const debugIds = (): Props => Object.assign({}, ...['_debugIds', '_sentryDebugIds', '_tasalioDebugIds'].map((k) => (globalThis as Props)[k]));
+
+/** Debug ids on frames from the registries (spec section 24), and known noise and `ignoreErrors` dropped before the hook (spec section 7.3). */
 export function installNoise(c: Core): void {
   let cache: Map<string, string> | undefined;
   let size = -1;
   c.on('frames', (list) => {
-    const registry = { ...(globalThis as Props)['_sentryDebugIds'] as Props, ...(globalThis as Props)['_tasalioDebugIds'] as Props };
+    const registry = debugIds();
     const keys = Object.keys(registry);
     if (!keys.length) return;
     if (!cache || keys.length !== size) {

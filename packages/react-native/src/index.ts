@@ -45,7 +45,8 @@ function about(): Record<string, unknown> {
     ...(device?.['isDevice'] === false ? { $is_emulator: true } : {}),
     $locale: intl.locale,
     $timezone: intl.timeZone,
-    $release: process.env.EXPO_PUBLIC_TASALIO_RELEASE || update || (version ? `${version}+${build}` : undefined),
+    // What the CLI's Xcode, Gradle and Expo hooks upload under (spec section 23); an update keeps it.
+    $release: process.env.EXPO_PUBLIC_TASALIO_RELEASE || (version && build ? `${version}+${build}` : undefined),
   };
 }
 

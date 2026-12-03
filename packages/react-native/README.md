@@ -37,12 +37,9 @@ Without `storage`, the SDK uses `@react-native-async-storage/async-storage` if y
 
 ## Releases and source maps
 
-The release is `EXPO_PUBLIC_TASALIO_RELEASE` if set, else the EAS Update id when running an update, else `<version>+<build>`. Expo Go has no release.
+The release is `EXPO_PUBLIC_TASALIO_RELEASE` if set, else `<version>+<build>` from `expo-application`: the same name `@tasalio/cli` uploads maps under from its Xcode, Gradle and Expo hooks. An EAS Update keeps the release; its update id is in the context, and its frames resolve by debug id. In a bare app without `expo-application`, JavaScript cannot read the build number: pass it, `init({ release: '1.4.0+57' })`, matching `CFBundleShortVersionString+CFBundleVersion` on iOS and `versionName+versionCode` on Android. If you set `TASALIO_RELEASE` for the CLI, set `EXPO_PUBLIC_TASALIO_RELEASE` to the same value. Expo Go has no release.
 
-Hermes stack frames name the bundle (`app:///index.android.bundle`). Upload the bundle's source map under the same release:
-
-- **EAS Update:** `npx expo export --source-maps`, then upload `dist/_expo/static/js/<platform>/*.map` with the update id as the release.
-- **EAS Build or a bare app:** Metro writes the map during the release build (`SOURCEMAP_FILE` on iOS, `android/app/build/generated/sourcemaps` on Android). Upload it with `<version>+<build>` as the release.
+Wrap the Metro config with `withTasalioMetro` from `@tasalio/cli/metro` and add `"plugins": ["@tasalio/cli"]` to `app.json` (or the CLI's Xcode and Gradle hooks in a bare app): every release bundle then carries a debug id and its map is uploaded. For `expo export` (EAS Update): `npx @tasalio/cli sourcemaps upload --bundle <bundle> --bundle-sourcemap <map> --release <version>+<build>`.
 
 Each frame names the bundle, `app:///main.jsbundle` on iOS and `app:///index.android.bundle` on Android, whatever path an update ran from. When the bundle carries a debug id, every frame gets it.
 
