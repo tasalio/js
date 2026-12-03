@@ -295,7 +295,7 @@ export class ServerClient extends Core {
     const finish = (status: number, route?: string) => {
       if (done) return;
       done = true;
-      const r = route ?? scope.route;
+      const r = scope.route ?? route;
       live.name = `${req.method} ${r ?? path}`;
       live.error = status >= 500;
       live.attributes = { 'http.request.method': req.method, 'url.path': path, 'http.route': r, 'http.response.status_code': status };
