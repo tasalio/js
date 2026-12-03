@@ -12,7 +12,9 @@ import { now, str, within } from '@tasalio/core/util';
 import { api, ServerClient, type ServerOptions } from './server';
 
 export type { ServerOptions as NodeOptions, SpanOptions, LogLevel } from './server';
-export type { Integration, TasalioEvents, Breadcrumb } from '@tasalio/core/options';
+export type { Breadcrumb, CommonOptions, Integration, Pattern, TasalioEvents } from '@tasalio/core/options';
+export type { Log } from '@tasalio/core/log';
+export type { Props } from '@tasalio/core/util';
 export type { Hint } from '@tasalio/core/errors';
 export type { Scope };
 export { ServerClient };

@@ -6,7 +6,9 @@ import { BrowserClient, type BrowserOptions } from './client';
 import { breadcrumbs, clicks, errors, pageviews, setupErrors, tracing } from './integrations';
 
 export type { BrowserOptions, Consent } from './client';
-export type { Breadcrumb, EventName, EventProps, Integration, TasalioEvents } from '@tasalio/core/options';
+export type { Breadcrumb, CommonOptions, EventName, EventProps, Integration, Pattern, TasalioEvents } from '@tasalio/core/options';
+export type { Log } from '@tasalio/core/log';
+export type { Props } from '@tasalio/core/util';
 export type { Hint } from '@tasalio/core/errors';
 export type { Scope } from '@tasalio/core/scope';
 export { BrowserClient, breadcrumbs, clicks, errors, pageviews, tracing };

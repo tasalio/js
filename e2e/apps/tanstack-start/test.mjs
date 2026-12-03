@@ -23,9 +23,11 @@ try {
   assert.equal(fn.mechanism.type, 'tanstack_start.server_fn');
   assert.equal(fn.trace_id, started.trace_id, 'the server function error joins the page trace');
   assert.equal(fn.device_id, view.device_id);
+  await find('/v1/traces', (s) => s.traceId === started.trace_id && s.kind === 2, 'the SERVER span on the page trace');
+  await find('/v1/logs', (l) => l.body.stringValue === 'charging card' && l.traceId === started.trace_id, 'the log on the page trace');
   const route = await find('/v1/errors', (e) => e.exceptions[0].value === 'server route failed', 'the server route error');
   assert.equal(route.mechanism.type, 'tanstack_start.request');
-  console.log('tanstack-start: client events, server function and server route errors, the page trace on the server');
+  console.log('tanstack-start: client events, server function and server route errors, span and log on the page trace');
 } finally {
   await browser.close();
   stop(server);
