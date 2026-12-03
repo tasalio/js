@@ -44,6 +44,7 @@ export abstract class DeviceClient extends Core {
   qkey = 'tsl_q';
   /** The stored consent and user as last read, so a change made by another tab shows. */
   was: { consent?: string | null; user?: string | null } = {};
+  private synced = 0;
 
   abstract stores(): { ids: Store; data: Store };
   /** A stored value read without opening storage, where other tabs can change it; `undefined` where none can. */
@@ -104,6 +105,10 @@ export abstract class DeviceClient extends Core {
 
   /** Another tab's opt-in, opt-out or logout applies here before anything is sent (spec sections 6.3 and 17). */
   sync(): void {
+    // allowed() and actor() both ask for one record: read once.
+    const t = now();
+    if (t === this.synced) return;
+    this.synced = t;
     const consent = this.peek('tsl_consent');
     if (consent !== undefined && consent !== this.was.consent) {
       this.was.consent = consent;
