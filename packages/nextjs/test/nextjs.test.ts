@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const node = vi.hoisted(() => {
   const scope = { user: 'u1', device: 'd1', session: 's1', route: undefined as string | undefined };
-  const client = { d: {}, o: { key: 'tsl_sk_x', host: 'https://in.example', service: 'shop' }, scope: () => scope, fresh: () => scope, adopt: vi.fn(), withScope: (fn: (s: typeof scope) => void) => fn(scope) };
-  return { scope, client, init: vi.fn(() => client), getClient: vi.fn(() => client), captureException: vi.fn(), flush: vi.fn(async () => true) };
+  const client = { d: {}, o: { key: 'tsl_sk_x', host: 'https://in.example', service: 'shop' }, als: { getStore: vi.fn(() => undefined as unknown) }, ignorePath: undefined as undefined | ((p: string) => boolean), scope: () => scope, fresh: () => scope, adopt: vi.fn(), withScope: vi.fn((fn: (s: typeof scope) => void, s = scope) => fn(s)) };
+  return { VERSION: '1.2.3', scope, client, init: vi.fn(() => client), getClient: vi.fn(() => client), captureException: vi.fn(), flushIfServerless: vi.fn(async () => {}) };
 });
 vi.mock('@tasalio/node', () => node);
 vi.mock('@tasalio/node/edge', () => node);
@@ -84,7 +84,15 @@ describe('onRequestError', () => {
     expect(node.scope.route).toBe('/posts/[id]');
     expect(node.client.adopt).toHaveBeenCalledWith(node.scope, expect.any(Function), { method: 'GET', url: '/posts/1' });
     expect(node.captureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ handled: false, tags: { 'next.router': 'Pages Router', 'next.route_type': 'render' } }));
-    expect(node.flush).toHaveBeenCalled();
+    expect(node.flushIfServerless).toHaveBeenCalled();
+  });
+
+  it('inside the request keeps the scope the request built', async () => {
+    const own = { user: 'u9', route: undefined as string | undefined };
+    node.client.als.getStore.mockReturnValueOnce(own);
+    await onRequestError(new Error('boom'), req, ctx);
+    expect(node.client.adopt).not.toHaveBeenCalled();
+    expect(node.client.withScope).toHaveBeenCalledWith(expect.any(Function), undefined);
   });
 });
 
@@ -95,6 +103,15 @@ describe('register', () => {
     vi.stubEnv('NEXT_RUNTIME', 'nodejs');
     await register({ release: 'r' });
     expect(node.init).toHaveBeenCalledWith({ release: 'r' });
+    expect(['/_next/static/chunks/a.js', '/__nextjs_original-stack-frame', '/t/v1/batch', '/posts/1'].map((p) => node.client.ignorePath!(p))).toEqual([true, true, false, false]);
+  });
+
+  it('sends no span for the tunnel route withTasalio set up', async () => {
+    const config = withTasalio({}, { tunnelRoute: '/t/', sourceMaps: false });
+    vi.stubEnv('NEXT_RUNTIME', 'nodejs');
+    vi.stubEnv('TASALIO_TUNNEL_ROUTE', (config['env'] as Record<string, string>)['TASALIO_TUNNEL_ROUTE']);
+    await register();
+    expect([node.client.ignorePath!('/t/v1/batch'), node.client.ignorePath!('/top')]).toEqual([true, false]);
   });
 
   it('on @vercel/otel, exports Next spans to Tasalio with our own tracer off', async () => {
@@ -103,7 +120,7 @@ describe('register', () => {
     expect(node.init).toHaveBeenCalledWith({ release: 'r', traces: false });
     const config = otel.registerOTel.mock.calls[0]![0] as { serviceName: string; traceExporter: { config: unknown }; spanProcessors: [string, { onStart(s: unknown): void }] };
     expect(config.serviceName).toBe('shop');
-    expect(config.traceExporter.config).toEqual({ url: 'https://in.example/v1/traces', headers: { 'X-Tasalio-Key': 'tsl_sk_x' } });
+    expect(config.traceExporter.config).toEqual({ url: 'https://in.example/v1/traces', headers: { 'X-Tasalio-Key': 'tsl_sk_x', 'User-Agent': 'tasalio-nextjs/1.2.3' } });
     const span = { setAttributes: vi.fn() };
     config.spanProcessors[1].onStart(span);
     expect(span.setAttributes).toHaveBeenCalledWith({ 'user.id': 'u1', 'device.id': 'd1', 'tasalio.device_id': 'd1', 'session.id': 's1' });

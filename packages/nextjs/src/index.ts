@@ -1,4 +1,4 @@
-import type { NodeOptions } from '@tasalio/node';
+import { VERSION, type NodeOptions } from '@tasalio/node';
 
 type Compile = (metadata: { distDir: string; projectDir: string }) => Promise<void>;
 type NextConfig = Record<string, unknown> & { rewrites?: () => Promise<unknown> | unknown; compiler?: Record<string, unknown> & { runAfterProductionCompile?: Compile } };
@@ -43,6 +43,7 @@ export function withTasalio<T extends NextConfig>(config: T = {} as T, options: 
   const tunnel = options.tunnelRoute?.replace(/\/+$/, '');
   if (tunnel) {
     const host = (options.host ?? process.env['TASALIO_HOST'] ?? 'https://in.tasalio.com').replace(/\/+$/, '');
+    out['env'] = { ...(config['env'] as object | undefined), TASALIO_TUNNEL_ROUTE: tunnel };
     const previous = config.rewrites;
     out.rewrites = async () => {
       const ours = { source: `${tunnel}/:path*`, destination: `${host}/:path*` };
@@ -60,7 +61,9 @@ const sdk = async () => (process.env['NEXT_RUNTIME'] === 'edge' ? await import('
  * or edge client for the runtime Next is in, with `TASALIO_KEY` from the environment.
  */
 export async function register(options: NodeOptions = {}): Promise<void> {
-  if (process.env['NEXT_RUNTIME'] === 'nodejs' || process.env['NEXT_RUNTIME'] === 'edge') (await sdk()).init(options);
+  if (process.env['NEXT_RUNTIME'] !== 'nodejs' && process.env['NEXT_RUNTIME'] !== 'edge') return;
+  const tunnel = process.env['TASALIO_TUNNEL_ROUTE'];
+  (await sdk()).init(options).ignorePath = (path) => /^\/(_next\/static|_next\/webpack-hmr|__nextjs)/.test(path) || (!!tunnel && path.startsWith(`${tunnel}/`));
 }
 
 interface RequestInfo {
@@ -84,16 +87,18 @@ export async function onRequestError(error: unknown, request: RequestInfo, conte
   const s = await sdk();
   const c = s.getClient();
   if (!c) return;
+  // Inside the request's own scope the user and tags it set stay on the error; elsewhere it starts from the request.
+  const own = c.als?.getStore();
   c.withScope((scope) => {
-    c.adopt(scope, (n) => request.headers[n], { method: request.method, url: request.path.split('?')[0] });
+    if (!own) c.adopt(scope, (n) => request.headers[n], { method: request.method, url: request.path.split('?')[0] });
     scope.route = context.routePath;
     s.captureException(error, { handled: false, mechanism: 'framework', tags: { 'next.router': context.routerKind, 'next.route_type': context.routeType } });
-  }, c.fresh());
-  await s.flush(2000);
+  }, own ? undefined : c.fresh());
+  await s.flushIfServerless();
 }
 
 /** For `@vercel/otel`: `new OTLPHttpJsonTraceExporter(tasalioExporter())` sends Next's own spans to Tasalio. */
 export function tasalioExporter(options: { key?: string; host?: string } = {}) {
   const host = (options.host ?? process.env['TASALIO_HOST'] ?? 'https://in.tasalio.com').replace(/\/+$/, '');
-  return { url: `${host}/v1/traces`, headers: { 'X-Tasalio-Key': options.key ?? process.env['TASALIO_KEY'] ?? '' } };
+  return { url: `${host}/v1/traces`, headers: { 'X-Tasalio-Key': options.key ?? process.env['TASALIO_KEY'] ?? '', 'User-Agent': `tasalio-nextjs/${VERSION}` } };
 }
