@@ -42,3 +42,6 @@ minimumReleaseAgeExclude:
   - '@next/swc-win32-arm64-msvc@16.5.0'
   - '@next/swc-win32-x64-msvc@16.5.0'
   - next@16.5.0
+  - '@expo/metro-runtime@58.0.18'
+  - expo-router@58.0.34
+  - expo-server@58.1.1

@@ -60,7 +60,7 @@ function patch(): void {
         }
         const started = Date.now();
         // eslint-disable-next-line prefer-rest-params
-        const p = next === init ? original.apply(this as never, arguments as never) : original.call(this as never, input, next);
+        const p = next === init ? original.apply(this as never, arguments as never) : original.call(this as never, input as never, next);
         if (extra?.done.length && p && typeof p.then === 'function') {
           p.then(
             (res: Response) => finish(extra.done, res.status, started),

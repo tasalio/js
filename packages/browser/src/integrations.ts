@@ -1,5 +1,5 @@
 import { track } from '@tasalio/core/client';
-import { capture, installNoise, parseStack, type Exception } from '@tasalio/core/errors';
+import { capture, installNoise } from '@tasalio/core/errors';
 import type { Integration } from '@tasalio/core/options';
 import { newTrace } from '@tasalio/core/scope';
 import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
@@ -81,24 +81,7 @@ export const pageviews = (): Integration =>
 
 /** Noise filtering and debug ids for every capture, whether or not the global handlers are on. */
 export function setupErrors(c: BrowserClient): void {
-  if (c.noise) return;
-  installNoise(c);
-  let cache: Map<string, string> | undefined;
-  let size = -1;
-  c.on('frames', (list) => {
-    const registry = { ...(globalThis as Props)['_sentryDebugIds'] as Props, ...(globalThis as Props)['_tasalioDebugIds'] as Props };
-    const keys = Object.keys(registry);
-    if (!keys.length) return;
-    if (!cache || keys.length !== size) {
-      cache = new Map();
-      size = keys.length;
-      for (const k of keys) {
-        const file = parseStack(k).pop()?.file;
-        if (file && typeof registry[k] === 'string') cache.set(file, registry[k] as string);
-      }
-    }
-    for (const e of list as Exception[]) for (const f of e.stack) if (cache.has(f.file)) f.debug_id = cache.get(f.file)!.slice(0, 64);
-  });
+  if (!c.noise) installNoise(c);
 }
 
 /** `window` error and unhandled rejection handlers (spec section 7). */

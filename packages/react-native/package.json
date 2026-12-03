@@ -1,0 +1,48 @@
+{
+  "name": "@tasalio/react-native",
+  "version": "0.0.0",
+  "description": "Tasalio for React Native and Expo: errors, product analytics, screens, sessions and an offline queue. JavaScript only, so it runs in Expo Go.",
+  "keywords": ["tasalio", "react-native", "expo", "expo-router", "error-tracking", "analytics"],
+  "homepage": "https://tasalio.com/docs/install/react-native",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.cts",
+  "exports": {
+    ".": {
+      "import": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+      "require": { "types": "./dist/index.d.cts", "default": "./dist/index.cjs" }
+    },
+    "./expo-router": {
+      "import": { "types": "./dist/expo-router.d.ts", "default": "./dist/expo-router.js" },
+      "require": { "types": "./dist/expo-router.d.cts", "default": "./dist/expo-router.cjs" }
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": { "*": { "expo-router": ["./dist/expo-router.d.cts"] } },
+  "files": ["dist", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "node ../../scripts/version.mjs && tsup",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "@react-native-async-storage/async-storage": ">=1.21",
+    "expo-router": ">=4",
+    "react": ">=18",
+    "react-native": ">=0.76"
+  },
+  "peerDependenciesMeta": {
+    "expo-router": { "optional": true }
+  },
+  "devDependencies": {
+    "@react-native-async-storage/async-storage": "^3.1.1",
+    "@tasalio/core": "workspace:*",
+    "@types/react": "^19.0.0",
+    "expo-router": "^58.0.34",
+    "react": "^19.3.1",
+    "react-native": "^0.88.1"
+  },
+  "publishConfig": { "access": "public", "provenance": true }
+}
