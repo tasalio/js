@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { defineConfig } from 'tsup';
 
-const shared = { target: 'es2020', platform: 'browser', sourcemap: true, noExternal: [/^@tasalio\/core/, /rrweb/, 'web-vitals'] } as const;
+const shared = { target: 'es2020', platform: 'browser', sourcemap: true, noExternal: [/^@tasalio\/core/, /rrweb/] } as const;
 
 const sri = (files: string[]) =>
   writeFileSync('dist/sri.json', JSON.stringify(Object.fromEntries(files.map((f) => [f, `sha384-${createHash('sha384').update(readFileSync(`dist/${f}`)).digest('base64')}`])), null, 2) + '\n');

@@ -20,9 +20,9 @@ const iife = gzipSync(readFileSync(dist + 'tasalio.min.js'), { level: 9 }).lengt
 // [name, size, target KB, ceiling KB]. The ceiling fails CI; a target not yet met is printed with the gap.
 let failed = false;
 for (const [name, size, target, ceiling = target] of [
-  ['core (createClient + pageviews)', core, 8, 13.5],
-  ['with errors (init)', errors, 14, 17.5],
-  ['web vitals, added', vitals, 3, 4.75],
+  ['core (createClient + pageviews)', core, 8, 12.25],
+  ['with errors (init)', errors, 14, 16.75],
+  ['web vitals, added', vitals, 3],
   ['replay, lazy chunk', replayLazy, 26],
   ['IIFE tasalio.min.js', iife, 20],
 ]) {
