@@ -103,7 +103,8 @@ describe('dispatcher', () => {
   const event = (pad = 0) => JSON.stringify({ name: 'e', timestamp: new Date().toISOString(), p: 'x'.repeat(pad) });
 
   it('caps the queue in bytes, oldest events first, errors kept', () => {
-    const d = make(async () => reply(202), { maxQueueBytes: 10_000 });
+    const d = make(async () => reply(202));
+    d.maxBytes = 10_000;
     d.push('error', event(3000));
     for (let i = 0; i < 10; i++) d.push('event', event(1000));
     expect(d.bytes).toBeLessThanOrEqual(10_000);
