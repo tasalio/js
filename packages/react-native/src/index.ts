@@ -1,8 +1,11 @@
 import { track as coreTrack } from '@tasalio/core/client';
+import { withComponents } from '@tasalio/core/errors';
 import type { Integration } from '@tasalio/core/options';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AppState, Dimensions, Platform } from 'react-native';
-import { captureException, errors, getClient, network, start, type MobileClient, type MobileOptions, type Storage } from './client';
+import { breadcrumbs, captureException, errors, getClient, network, start, type ExceptionsManager, type MobileClient, type MobileOptions, type Storage } from './client';
+
+declare const __DEV__: boolean | undefined;
 
 export * from './client';
 export type { Breadcrumb, CommonOptions, EventName, EventProps, Integration, Pattern, TasalioEvents } from '@tasalio/core/options';
@@ -20,9 +23,12 @@ function about(): Record<string, unknown> {
   const expoGo = m['ExponentConstants']?.['executionEnvironment'] === 'storeClient';
   const version = expoGo ? undefined : app?.['nativeApplicationVersion'];
   const build = expoGo ? undefined : app?.['nativeBuildVersion'];
-  const update = updates?.['isEmbeddedLaunch'] === false ? updates['updateId'] : undefined;
-  const constants = Platform.constants as { Release?: string; Model?: string; uiMode?: string };
-  const { width, height } = Dimensions.get('screen');
+  // iOS reports the update id in capitals, Android in lower case: one release either way.
+  const update = updates?.['isEmbeddedLaunch'] === false ? String(updates['updateId'] ?? '').toLowerCase() || undefined : undefined;
+  const device = m['ExpoDevice'];
+  const constants = Platform.constants as { Release?: string; Model?: string; Manufacturer?: string; uiMode?: string };
+  const { width, height } = Dimensions.get(Platform.OS === 'ios' ? 'window' : 'screen');
+  const intl = Intl.DateTimeFormat().resolvedOptions();
   return {
     $os: Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'android' ? 'Android' : Platform.OS,
     $os_version: String(constants.Release ?? Platform.Version),
@@ -31,6 +37,14 @@ function about(): Record<string, unknown> {
     $screen_height: Math.round(height),
     ...(version ? { $app_version: version, $app_build: build } : {}),
     ...(update ? { $update_id: update } : {}),
+    ...(updates?.['channel'] ? { $update_channel: updates['channel'] } : {}),
+    ...(updates?.['runtimeVersion'] ? { $runtime_version: updates['runtimeVersion'] } : {}),
+    ...(updates?.['isEmergencyLaunch'] ? { $is_emergency_launch: true } : {}),
+    $device_model: device?.['modelName'] ?? constants.Model,
+    $device_manufacturer: device?.['manufacturer'] ?? constants.Manufacturer,
+    ...(device?.['isDevice'] === false ? { $is_emulator: true } : {}),
+    $locale: intl.locale,
+    $timezone: intl.timeZone,
     $release: process.env.EXPO_PUBLIC_TASALIO_RELEASE || update || (version ? `${version}+${build}` : undefined),
   };
 }
@@ -70,7 +84,7 @@ export const lifecycle = (): Integration => ({
 
 /**
  * Starts Tasalio in the app. Never throws; with no key it does nothing and says so once.
- * Reads `EXPO_PUBLIC_TASALIO_KEY` when no key is given. Defaults: errors, lifecycle and network.
+ * Reads `EXPO_PUBLIC_TASALIO_KEY` when no key is given. Defaults: errors, lifecycle, network and breadcrumbs.
  */
 export function init(options: MobileOptions = {}): MobileClient {
   const { storage, ...o } = { key: process.env.EXPO_PUBLIC_TASALIO_KEY, ...options };
@@ -81,7 +95,25 @@ export function init(options: MobileOptions = {}): MobileClient {
     // a platform without these constants sends less context
   }
   const { $release, ...context } = info;
-  return start({ ...($release && !o.release ? { release: $release } : {}), ...o }, storage ?? asyncStorage(), context, [errors(), lifecycle(), network()]);
+  const dev = typeof __DEV__ !== 'undefined' && __DEV__;
+  // Expo Router's static web rendering runs the app in Node: nothing to record there.
+  const rendering = Platform.OS === 'web' && typeof window === 'undefined';
+  return start(
+    { ...($release && !o.release ? { release: $release } : {}), ...(dev && !o.environment ? { environment: 'development' } : {}), ...o, ...(rendering ? { enabled: false } : {}) },
+    storage ?? asyncStorage(),
+    context,
+    [errors(exceptionsManager()), lifecycle(), network(), breadcrumbs()],
+  );
+}
+
+/** Imported, not required, so Metro bundles it; on the web, where it cannot load, there is none. */
+async function exceptionsManager(): Promise<ExceptionsManager | undefined> {
+  try {
+    const m = (await import('react-native/Libraries/Core/ExceptionsManager' as string)) as { default?: ExceptionsManager } & ExceptionsManager;
+    return m.default ?? m;
+  } catch {
+    return undefined;
+  }
 }
 
 interface BoundaryProps {
@@ -96,7 +128,7 @@ export class ErrorBoundary extends Component<BoundaryProps, { error: unknown; fa
     return { error, failed: true };
   }
   override componentDidCatch(error: unknown, info: ErrorInfo) {
-    captureException(error, { handled: true, mechanism: 'framework', context: { react: { componentStack: info.componentStack?.slice(0, 2000) } } });
+    captureException(withComponents(error, info), { handled: this.props.fallback !== undefined, mechanism: 'framework' });
   }
   override render() {
     if (!this.state.failed) return this.props.children;
