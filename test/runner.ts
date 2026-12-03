@@ -82,7 +82,7 @@ export class Ingest {
     const headers = new Headers(init.headers);
     if (url.pathname === '/v1/config') return Response.json(this.config.body ?? {}, { status: this.config.status ?? 200 });
     let raw = await bytes(init.body);
-    if (headers.get('content-encoding') === 'gzip') raw = await bytes(await new Response(new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))).blob());
+    if (headers.get('content-encoding') === 'gzip' || url.searchParams.get('compression') === 'gzip') raw = await bytes(await new Response(new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))).blob());
     const rec: Recorded = { path: url.pathname, query: url.searchParams, headers, text: '' };
     if (url.pathname === '/v1/replay') {
       const nl = raw.indexOf(10);

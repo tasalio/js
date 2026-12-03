@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as sdk from '../packages/browser/src/index';
 import { replay } from '../packages/browser/src/replay';
 import spec from '../tasalio-spec.json';
@@ -53,16 +53,37 @@ describe('browser fixtures', () => {
     wipe();
   });
 
+  it('sends a gzipped batch as a simple request', async () => {
+    const seen: { url: URL; init: RequestInit }[] = [];
+    const ingest = new Ingest();
+    const transport = (url: string, init: RequestInit = {}) => (seen.push({ url: new URL(url), init }), ingest.transport(url, init));
+    const c = sdk.createClient({ key: 'tsl_pk_test', host: 'https://ingest.test', transport, filterBots: false } as sdk.BrowserOptions);
+    await c.ready;
+    for (let i = 0; i < 20; i++) sdk.track('big', { pad: 'x'.repeat(200) });
+    await vi.advanceTimersByTimeAsync(0);
+    await sdk.flush();
+    const batch = seen.find((r) => r.url.pathname === '/v1/batch')!;
+    expect(batch.url.searchParams.get('compression')).toBe('gzip');
+    expect(batch.url.searchParams.get('_k')).toBe('tsl_pk_test');
+    expect([...new Headers(batch.init.headers)]).toEqual([['content-type', 'text/plain']]);
+    expect(ingest.requests.map((r) => r.text).join().match(/xxxxxxxxxx"/g)).toHaveLength(20);
+  });
+
   for (const s of scenarios(['common', 'browser', 'consent', 'replay', 'config'])) {
     const test = skip[s.name] ? it.skip : it;
     test(s.name, async () => {
       const ingest = new Ingest(s.respond, { body: s.config, status: s.configStatus, lib: 'tasalio-browser' });
+      const sent: { url: string; headers: string[] }[] = [];
+      const transport = (url: string, init: RequestInit = {}) => {
+        sent.push({ url, headers: [...new Headers(init.headers)].map(([k, v]) => `${k}: ${v}`) });
+        return ingest.transport(url, init);
+      };
       const logged: string[] = [];
       const logger = { debug: () => logged.push('debug'), warn: () => logged.push('warn'), error: () => logged.push('error'), info: () => logged.push('info'), log: () => logged.push('info') };
       const o = options(s.options);
       const integrations = 'replay' in o ? [replay(o['replay'] as Props)] : [];
       delete o['replay'];
-      const c = sdk.createClient({ key: 'tsl_pk_test', host: 'https://ingest.test', transport: ingest.transport, logger, integrations, filterBots: false, ...o } as sdk.BrowserOptions);
+      const c = sdk.createClient({ key: 'tsl_pk_test', host: 'https://ingest.test', transport, logger, integrations, filterBots: false, ...o } as sdk.BrowserOptions);
       await c.ready;
       await vi.advanceTimersByTimeAsync(0);
       const call: Call = (step, nested) => {
@@ -90,6 +111,10 @@ describe('browser fixtures', () => {
       };
       await run(s.steps, call);
       check(s.expect ?? {}, ingest, { logged, storage });
+      for (const r of sent) {
+        expect(r.headers.filter((h) => h !== 'content-type: text/plain'), `${r.url} would be preflighted`).toEqual([]);
+        expect(new URL(r.url).searchParams.get('_k'), r.url).toBe('tsl_pk_test');
+      }
     });
   }
 });

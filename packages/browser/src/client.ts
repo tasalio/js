@@ -92,16 +92,14 @@ export class BrowserClient extends DeviceClient {
     return navigator.onLine !== false;
   }
 
+  /** CORS-simple, so never preflighted: `text/plain`, the key and the encoding in the query (spec section 15.2). */
   async send(path: string, body: string, compress: boolean) {
-    const key = this.o.key;
-    const url = this.o.host + path;
     const zipped = compress && body.length >= 1024 ? await gzip(body) : null;
+    const data = zipped ?? body;
     return post(
       this.fetch,
-      zipped ? url : `${url}?_k=${encodeURIComponent(key)}`,
-      zipped
-        ? { body: zipped, headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip', 'X-Tasalio-Key': key }, keepalive: zipped.length < 60_000 }
-        : { body, headers: { 'Content-Type': 'text/plain' }, keepalive: body.length < 60_000 },
+      `${this.o.host}${path}?_k=${encodeURIComponent(this.o.key)}${zipped ? '&compression=gzip' : ''}`,
+      { body: data, headers: { 'Content-Type': 'text/plain' }, keepalive: data.length < 60_000 },
       this.o.requestTimeoutMs,
     );
   }
