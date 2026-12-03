@@ -1,0 +1,1 @@
+{ "extends": "../../tsconfig.base.json", "compilerOptions": { "paths": { "@tasalio/react-native": ["./src/index.ts"], "@tasalio/core/*": ["../core/src/*"] } }, "include": ["src"] }

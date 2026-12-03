@@ -23,7 +23,7 @@ export interface Exception {
   stack_raw?: string;
 }
 
-const V8 = /^\s*at (?:(.+?)\s+\()?(?:address at )?(.+?)(?::(\d+))?(?::(\d+))?\)?\s*$/;
+const V8 = /^\s*at (?:(.+?)\s+\()?(?:address at |async )?(.+?)(?::(\d+))?(?::(\d+))?\)?\s*$/;
 const GECKO = /^\s*(?:([^@]*)@)?(.+?):(\d+)(?::(\d+))?\s*$/;
 const NOT_APP = /node_modules|[\\/]vendor[\\/]|^(?:chrome|moz|safari-web|safari)-extension:|^chrome:|^about:|^webpack-internal:|^node:|^internal[\\/]|\[native code\]/;
 
@@ -184,8 +184,24 @@ export function captureMessage(c: Core, message: unknown, level?: unknown, hint?
   return typeof message === 'string' && message ? capture(c, undefined, { ...h, level: lvl }, message) : (c.log.warn('captureMessage needs a message'), '');
 }
 
-/** Known noise and `ignoreErrors` (spec section 7.3), dropped before the hook. */
+/** Debug ids on frames from `_tasalioDebugIds` or `_sentryDebugIds` (spec section 24), and known noise and `ignoreErrors` dropped before the hook (spec section 7.3). */
 export function installNoise(c: Core): void {
+  let cache: Map<string, string> | undefined;
+  let size = -1;
+  c.on('frames', (list) => {
+    const registry = { ...(globalThis as Props)['_sentryDebugIds'] as Props, ...(globalThis as Props)['_tasalioDebugIds'] as Props };
+    const keys = Object.keys(registry);
+    if (!keys.length) return;
+    if (!cache || keys.length !== size) {
+      cache = new Map();
+      size = keys.length;
+      for (const k of keys) {
+        const file = parseStack(k).pop()?.file;
+        if (file && typeof registry[k] === 'string') cache.set(file, registry[k] as string);
+      }
+    }
+    for (const e of list as Exception[]) for (const f of e.stack) if (cache.has(f.file)) f.debug_id = cache.get(f.file)!.slice(0, 64);
+  });
   c.noise = (r) => {
     const list = Array.isArray(r['exceptions']) ? (r['exceptions'] as Exception[]) : [];
     const top = list[0];

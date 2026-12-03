@@ -62,6 +62,10 @@ describe('sampling.json', () => {
   for (const c of sampling.cases) it(c.unit, () => expect(fnv(c.unit)).toBeCloseTo(c.hash, 12));
 });
 
+it('an anonymous async V8 frame keeps its file', () => {
+  expect(parseStack('Error\n    at async file:///srv/a.js:3:5')).toEqual([{ file: '/srv/a.js', line: 3, col: 4, in_app: true }]);
+});
+
 describe('tracestate threshold', () => {
   it('is OpenTelemetry\'s rejection threshold without trailing zeros', () => {
     const ts = (rate: number) => sample(newTrace(), rate).ts;
