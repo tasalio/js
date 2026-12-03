@@ -18,104 +18,99 @@ export interface Trace {
 
 export const newTrace = (sampled?: boolean): Trace => ({ t: hex(16), s: hex(8), ...(sampled === undefined ? {} : { sampled }) });
 
-/**
- * What annotates records in one unit of work: the page in a browser, a request or job on a server.
- * Every method takes anything and does nothing harmful with it (spec section 21).
- */
-export class Scope {
+/** What annotates records in one unit of work: the page in a browser, a request or job on a server. */
+export interface Scope {
   user?: string;
   device?: string;
   session?: string;
-  tags: Record<string, string> = {};
-  ctx: Props = {};
-  props: Props = {};
-  crumbs: Breadcrumb[] = [];
-  trace: Trace = newTrace();
+  tags: Record<string, string>;
+  ctx: Props;
+  props: Props;
+  crumbs: Breadcrumb[];
+  trace: Trace;
   request?: Props;
   route?: string;
-
-  constructor(readonly c: Core) {}
-
-  clone(): Scope {
-    const s = new Scope(this.c);
-    Object.assign(s, this, { tags: { ...this.tags }, ctx: { ...this.ctx }, props: { ...this.props }, crumbs: this.crumbs.slice(), trace: { ...this.trace } });
-    return s;
-  }
-
-  setUser(user: unknown): void {
-    this.c.guard('setUser', () => this.c.setUser(this, user));
-  }
-
-  setTag(key: unknown, value: unknown): void {
-    this.c.guard('setTag', () => {
-      const v = tagValue(value);
-      if (typeof key !== 'string' || !key || v === undefined) return this.c.log.warn('setTag takes a string key and a scalar value; ignored');
-      if (!(key in this.tags) && Object.keys(this.tags).length >= MAX_TAGS) return this.c.log.warn(`at most ${MAX_TAGS} tags; "${key}" was ignored`);
-      this.tags[key.slice(0, 32)] = sensitive(key, this.c.redact) ? FILTERED : v;
-    });
-  }
-
-  setTags(tags: unknown): void {
-    this.c.guard('setTags', () => {
-      if (!isObj(tags)) return this.c.log.warn('setTags takes an object; ignored');
-      for (const key of Object.keys(tags)) this.setTag(key, tags[key]);
-    });
-  }
-
-  /** `setContext(name, map)` nests under `name`; `setContext(map)` merges flat. `null` removes. */
-  setContext(name: unknown, map?: unknown): void {
-    this.c.guard('setContext', () => {
-      if (isObj(name)) return void Object.assign(this.ctx, this.c.clean(name));
-      if (typeof name !== 'string' || !name) return this.c.log.warn('setContext takes a name and an object; ignored');
-      if (map === null) delete this.ctx[name];
-      else if (isObj(map)) this.ctx[name] = this.c.clean(map);
-      else this.c.log.warn('setContext takes a name and an object; ignored');
-    });
-  }
-
-  register(props: unknown): void {
-    this.c.guard('register', () => {
-      if (!isObj(props)) return this.c.log.warn('register takes an object; ignored');
-      Object.assign(this.props, this.c.clean(props));
-      this.c.changed(this);
-    });
-  }
-
-  registerOnce(props: unknown): void {
-    this.c.guard('registerOnce', () => {
-      if (!isObj(props)) return this.c.log.warn('registerOnce takes an object; ignored');
-      for (const [k, v] of Object.entries(this.c.clean(props))) if (!(k in this.props)) this.props[k] = v;
-      this.c.changed(this);
-    });
-  }
-
-  unregister(key: unknown): void {
-    this.c.guard('unregister', () => {
-      if (typeof key !== 'string') return this.c.log.warn('unregister takes a key; ignored');
-      delete this.props[key];
-      this.c.changed(this);
-    });
-  }
-
-  addBreadcrumb(crumb: unknown): void {
-    this.c.guard('addBreadcrumb', () => {
-      if (!isObj(crumb)) return this.c.log.warn('addBreadcrumb takes an object; ignored');
-      let b: unknown = {
-        timestamp: typeof crumb['timestamp'] === 'string' ? crumb['timestamp'] : iso(),
-        category: str(crumb['category'] ?? 'manual').slice(0, 64),
-        ...(crumb['message'] === undefined ? {} : { message: str(crumb['message']).slice(0, 1024) }),
-        ...(typeof crumb['level'] === 'string' ? { level: crumb['level'] as Breadcrumb['level'] } : {}),
-        ...(typeof crumb['type'] === 'string' ? { type: crumb['type'] } : {}),
-        ...(isObj(crumb['data']) ? { data: clean(crumb['data'], { redact: this.c.redact, string: 1024 }) } : {}),
-      };
-      const hook = this.c.o.beforeBreadcrumb;
-      if (hook) {
-        b = hook(b as Breadcrumb);
-        if (!isObj(b)) return;
-      }
-      this.crumbs.push(b as Breadcrumb);
-      if (this.crumbs.length > MAX_BREADCRUMBS) this.crumbs.splice(0, this.crumbs.length - MAX_BREADCRUMBS);
-      this.c.emit('breadcrumb', b);
-    });
-  }
 }
+
+export const newScope = (): Scope => ({ tags: {}, ctx: {}, props: {}, crumbs: [], trace: newTrace() });
+
+export const fork = (s: Scope): Scope => ({ ...s, tags: { ...s.tags }, ctx: { ...s.ctx }, props: { ...s.props }, crumbs: s.crumbs.slice(), trace: { ...s.trace } });
+
+// Each takes anything and does nothing harmful with it (spec section 21).
+const op =
+  <A extends unknown[]>(name: string, fn: (c: Core, s: Scope, ...a: A) => void) =>
+  (c: Core, s: Scope, ...a: A): void =>
+    void c.guard(name, () => fn(c, s, ...a));
+
+export const setTag = /* @__PURE__ */ op('setTag', (c, s, key: unknown, value: unknown) => {
+  const v = tagValue(value);
+  if (typeof key !== 'string' || !key || v === undefined) return c.log.warn('setTag: needs a string key and a scalar value');
+  if (!(key in s.tags) && Object.keys(s.tags).length >= MAX_TAGS) return c.log.warn(`setTag: over ${MAX_TAGS} tags, "${key}" ignored`);
+  s.tags[key.slice(0, 32)] = sensitive(key, c.redact) ? FILTERED : v;
+});
+
+export const setTags = /* @__PURE__ */ op('setTags', (c, s, tags: unknown) => {
+  if (!isObj(tags)) return c.log.warn('setTags: needs an object');
+  for (const key of Object.keys(tags)) setTag(c, s, key, tags[key]);
+});
+
+/** `setContext(name, map)` nests under `name`; `setContext(map)` merges flat. `null` removes. */
+export const setContext = /* @__PURE__ */ op('setContext', (c, s, name: unknown, map?: unknown) => {
+  if (isObj(name)) return void Object.assign(s.ctx, c.clean(name));
+  if (typeof name === 'string' && name && map === null) delete s.ctx[name];
+  else if (typeof name === 'string' && name && isObj(map)) s.ctx[name] = c.clean(map);
+  else c.log.warn('setContext: needs a name and an object');
+});
+
+export const register = /* @__PURE__ */ op('register', (c, s, props: unknown, once?: boolean) => {
+  if (!isObj(props)) return c.log.warn('register: needs an object');
+  for (const [k, v] of Object.entries(c.clean(props))) if (!once || !(k in s.props)) s.props[k] = v;
+  c.changed(s);
+});
+
+export const unregister = /* @__PURE__ */ op('unregister', (c, s, key: unknown) => {
+  if (typeof key !== 'string') return c.log.warn('unregister: needs a key');
+  delete s.props[key];
+  c.changed(s);
+});
+
+export const addBreadcrumb = /* @__PURE__ */ op('addBreadcrumb', (c, s, crumb: unknown) => {
+  if (!isObj(crumb)) return c.log.warn('addBreadcrumb: needs an object');
+  let b: unknown = {
+    timestamp: typeof crumb['timestamp'] === 'string' ? crumb['timestamp'] : iso(),
+    category: str(crumb['category'] ?? 'manual').slice(0, 64),
+    ...(crumb['message'] === undefined ? {} : { message: str(crumb['message']).slice(0, 1024) }),
+    ...(typeof crumb['level'] === 'string' ? { level: crumb['level'] } : {}),
+    ...(typeof crumb['type'] === 'string' ? { type: crumb['type'] } : {}),
+    ...(isObj(crumb['data']) ? { data: clean(crumb['data'], { redact: c.redact, string: 1024 }) } : {}),
+  };
+  const hook = c.o.beforeBreadcrumb;
+  if (hook) {
+    b = hook(b as Breadcrumb);
+    if (!isObj(b)) return;
+  }
+  s.crumbs.push(b as Breadcrumb);
+  if (s.crumbs.length > MAX_BREADCRUMBS) s.crumbs.splice(0, s.crumbs.length - MAX_BREADCRUMBS);
+  c.emit('breadcrumb', b);
+});
+
+export const setUser = /* @__PURE__ */ op('setUser', (c, s, user: unknown) => c.setUser(s, user));
+
+/** The scope `withScope` hands to its callback: every method acts on that scope alone. */
+export const handle = (c: Core | undefined, s: Scope = newScope()) => {
+  const m =
+    <A extends unknown[]>(fn: (c: Core, s: Scope, ...a: A) => void) =>
+    (...a: A) =>
+      c && fn(c, s, ...a);
+  return {
+    setTag: m(setTag) as (key: string, value: string | number | boolean) => void,
+    setTags: m(setTags) as (tags: Record<string, string | number | boolean>) => void,
+    setContext: m(setContext) as (name: string | Record<string, unknown>, context?: Record<string, unknown> | null) => void,
+    setUser: m(setUser) as (user: string | number | { id: string | number } | null) => void,
+    register: m(register) as (properties: Record<string, unknown>) => void,
+    registerOnce: m((c, s, p: unknown) => register(c, s, p, true)) as (properties: Record<string, unknown>) => void,
+    unregister: m(unregister) as (key: string) => void,
+    addBreadcrumb: m(addBreadcrumb) as (crumb: Breadcrumb) => void,
+  };
+};
+export type ScopeHandle = ReturnType<typeof handle>;

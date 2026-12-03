@@ -75,15 +75,12 @@ export interface CommonOptions {
 
 type Kind = 'b' | 'n' | 'r' | 's' | 'f' | 'a' | 'o' | 'x';
 
+/** Options with no default, or whose kind the default does not show; the rest take the kind of their default. */
 export const COMMON: Record<string, Kind> = {
-  key: 's', host: 's', enabled: 'b', debug: 'b', release: 's', environment: 's', service: 's',
-  errors: 'b', events: 'b', logs: 'b', traces: 'b',
-  errorSampleRate: 'r', eventSampleRate: 'r', tracesSampleRate: 'r',
-  flushAt: 'n', flushIntervalMs: 'n', maxQueueSize: 'n', requestTimeoutMs: 'n', shutdownTimeoutMs: 'n',
-  sendDefaultPii: 'b', redactedKeys: 'a', ignoreErrors: 'a',
-  beforeSend: 'f', beforeTrack: 'f', beforeBreadcrumb: 'f', beforeSendLog: 'f', beforeSendSpan: 'f',
-  integrations: 'a', defaultIntegrations: 'b', tracePropagationTargets: 'a', logger: 'o', transport: 'f',
+  debug: 'b', release: 's', service: 's', sendDefaultPii: 'b', errorSampleRate: 'r', eventSampleRate: 'r', tracesSampleRate: 'r',
+  beforeSend: 'f', beforeTrack: 'f', beforeBreadcrumb: 'f', beforeSendLog: 'f', beforeSendSpan: 'f', logger: 'o', transport: 'f',
 };
+const KINDS: Record<string, Kind> = { boolean: 'b', number: 'n', string: 's', object: 'a' };
 
 const ok = (kind: Kind, v: unknown): boolean =>
   kind === 'x' ||
@@ -104,10 +101,10 @@ export function resolve<T extends Props>(input: unknown, schema: Record<string, 
       } catch {
         continue;
       }
-      const kind = schema[key];
-      if (!kind) log.warn(`unknown option "${key}" was ignored`);
+      const kind = schema[key] ?? KINDS[typeof defaults[key]];
+      if (!kind) log.warn(`unknown option "${key}" ignored`);
       else if (v === undefined) continue;
-      else if (!ok(kind, v)) log.warn(`option "${key}" has the wrong type and was replaced by its default`);
+      else if (!ok(kind, v)) log.warn(`option "${key}" has the wrong type; default used`);
       else given[key] = v;
     }
   }
@@ -119,7 +116,7 @@ export function resolve<T extends Props>(input: unknown, schema: Record<string, 
 export function patterns(v: unknown, log: Log, name: string): Pattern[] {
   const list = Array.isArray(v) ? v : [];
   const good = list.filter((p): p is Pattern => (typeof p === 'string' && p !== '') || p instanceof RegExp);
-  if (good.length !== list.length) log.warn(`option "${name}" holds entries that are neither strings nor patterns; they were ignored`);
+  if (good.length !== list.length) log.warn(`option "${name}": entries that are not strings or patterns ignored`);
   return good;
 }
 

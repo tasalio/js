@@ -1,7 +1,8 @@
 import { identify as coreIdentify, track as coreTrack, traits } from '@tasalio/core/client';
+import { setConsent } from '@tasalio/core/device';
 import { capture, captureMessage as coreMessage, type Hint } from '@tasalio/core/errors';
 import type { Breadcrumb, EventName, EventProps, Integration } from '@tasalio/core/options';
-import type { Scope } from '@tasalio/core/scope';
+import { addBreadcrumb as crumb, fork, handle, register as reg, setContext as ctx, setTag as tag, setTags as tags, setUser as user, unregister as unreg, type ScopeHandle } from '@tasalio/core/scope';
 import { BrowserClient, type BrowserOptions } from './client';
 import { breadcrumbs, clicks, errors, pageviews, setupErrors, tracing } from './integrations';
 
@@ -10,7 +11,7 @@ export type { Breadcrumb, CommonOptions, EventName, EventProps, Integration, Pat
 export type { Log } from '@tasalio/core/log';
 export type { Props } from '@tasalio/core/util';
 export type { Hint } from '@tasalio/core/errors';
-export type { Scope } from '@tasalio/core/scope';
+export type { ScopeHandle as Scope } from '@tasalio/core/scope';
 export { BrowserClient, breadcrumbs, clicks, errors, pageviews, tracing };
 export { VERSION } from './version';
 
@@ -21,7 +22,7 @@ function get(): BrowserClient | undefined {
   const c = G.__tasalio__;
   if (!c && !warned) {
     warned = true;
-    console.warn('[tasalio] called before init(); nothing was recorded');
+    console.warn('[tasalio] called before init(); nothing recorded');
   }
   return c;
 }
@@ -36,7 +37,7 @@ export function createClient(options?: BrowserOptions): BrowserClient {
 
 function boot(options: BrowserOptions | undefined, defaults: Integration[]): BrowserClient {
   if (G.__tasalio__) {
-    G.__tasalio__.log.warn('init was called twice; the first client is kept');
+    G.__tasalio__.log.warn('init called twice; the first client is kept');
     return G.__tasalio__;
   }
   return (G.__tasalio__ = new BrowserClient(options, defaults));
@@ -78,8 +79,9 @@ export function unsetTraits(keys: string[]): void {
 }
 
 /** `setUser(null)` is `reset()`: logout. */
-export function setUser(user: string | number | { id: string | number } | null): void {
-  get()?.page.setUser(user);
+export function setUser(u: string | number | { id: string | number } | null): void {
+  const c = get();
+  if (c) user(c, c.page, u);
 }
 
 /** Logout: a new device id, no user, session or registered properties. Call it when someone signs out. */
@@ -88,23 +90,44 @@ export function reset(): void {
   c?.guard('reset', () => c.reset());
 }
 
-export const register = (properties: Record<string, unknown>): void => get()?.page.register(properties);
-export const registerOnce = (properties: Record<string, unknown>): void => get()?.page.registerOnce(properties);
-export const unregister = (key: string): void => get()?.page.unregister(key);
-export const setTag = (key: string, value: string | number | boolean): void => get()?.current.setTag(key, value);
-export const setTags = (tags: Record<string, string | number | boolean>): void => get()?.current.setTags(tags);
-export const setContext = (name: string, context: Record<string, unknown> | null): void => get()?.current.setContext(name, context);
-export const addBreadcrumb = (crumb: Breadcrumb): void => get()?.current.addBreadcrumb(crumb);
+export function register(properties: Record<string, unknown>): void {
+  const c = get();
+  if (c) reg(c, c.page, properties);
+}
+export function registerOnce(properties: Record<string, unknown>): void {
+  const c = get();
+  if (c) reg(c, c.page, properties, true);
+}
+export function unregister(key: string): void {
+  const c = get();
+  if (c) unreg(c, c.page, key);
+}
+export function setTag(key: string, value: string | number | boolean): void {
+  const c = get();
+  if (c) tag(c, c.current, key, value);
+}
+export function setTags(map: Record<string, string | number | boolean>): void {
+  const c = get();
+  if (c) tags(c, c.current, map);
+}
+export function setContext(name: string, context: Record<string, unknown> | null): void {
+  const c = get();
+  if (c) ctx(c, c.current, name, context);
+}
+export function addBreadcrumb(b: Breadcrumb): void {
+  const c = get();
+  if (c) crumb(c, c.current, b);
+}
 
 /** Runs `fn` with tags and context that last until it returns. Returns what `fn` returns; its exception goes through. */
-export function withScope<T>(fn: (scope: Scope) => T): T | undefined {
+export function withScope<T>(fn: (scope: ScopeHandle) => T): T | undefined {
   const c = get();
-  if (typeof fn !== 'function') return void c?.log.warn('withScope takes a function; ignored');
-  if (!c) return fn(undefined as never);
+  if (typeof fn !== 'function') return void c?.log.warn('withScope: needs a function');
+  if (!c) return fn(handle(c));
   const previous = c.current;
-  c.current = previous.clone();
+  c.current = fork(previous);
   try {
-    return fn(c.current);
+    return fn(handle(c, c.current));
   } finally {
     c.current = previous;
   }
@@ -128,9 +151,15 @@ export const flush = (timeoutMs?: number): Promise<boolean> => get()?.flush(time
 export const close = (timeoutMs?: number): Promise<boolean> => get()?.close(timeoutMs) ?? Promise.resolve(true);
 
 /** Consent given: identity is stored and sent from now on. */
-export const optIn = (): void => get()?.setConsent('granted');
+export function optIn(): void {
+  const c = get();
+  if (c) setConsent(c, 'granted');
+}
 /** Consent refused: identity is erased; what is sent depends on `cookielessMode`. */
-export const optOut = (): void => get()?.setConsent('denied');
+export function optOut(): void {
+  const c = get();
+  if (c) setConsent(c, 'denied');
+}
 export const getDeviceId = (): string | undefined => get()?.actor().device_id;
 export const getSessionId = (): string | undefined => get()?.actor().session_id;
 export const getReplayId = (): string | undefined => get()?.replayId;

@@ -1,5 +1,5 @@
 import { remoteConfig } from '@tasalio/core/config';
-import { DEVICE_DEFAULTS, DEVICE_SCHEMA, DeviceClient, type DeviceOptions, type Saved } from '@tasalio/core/device';
+import { DEVICE_DEFAULTS, DeviceClient, type DeviceOptions, type Saved } from '@tasalio/core/device';
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import type { Integration } from '@tasalio/core/options';
 import { now, timer, uuid, type Props } from '@tasalio/core/util';
@@ -21,7 +21,7 @@ export interface BrowserOptions extends DeviceOptions {
   filterBots?: boolean;
 }
 
-const SCHEMA = { ...DEVICE_SCHEMA, respectDoNotTrack: 'b', crossSubdomainCookie: 'b', autocapture: 'b', filterBots: 'b' } as const;
+const SCHEMA = { respectDoNotTrack: 'b', crossSubdomainCookie: 'b', autocapture: 'b' } as const;
 
 const BOT = /bot|crawl|spider|slurp|headless|phantom|selenium|puppeteer|playwright|lighthouse|pingdom|prerender|facebookexternalhit|ahrefs|semrush|yandex|petalbot|bytespider/i;
 

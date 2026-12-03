@@ -1,7 +1,7 @@
 import { track } from '@tasalio/core/client';
 import { capture, installNoise } from '@tasalio/core/errors';
 import type { Integration } from '@tasalio/core/options';
-import { newTrace } from '@tasalio/core/scope';
+import { addBreadcrumb, newTrace } from '@tasalio/core/scope';
 import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { cut, hex, isObj, now, str, uuid, type Props } from '@tasalio/core/util';
 import type { BrowserClient } from './client';
@@ -110,7 +110,7 @@ export const errors = (): Integration =>
 /** Clicks, navigation, requests and console lines, kept for the next error. */
 export const breadcrumbs = (): Integration =>
   integration('breadcrumbs', (c) => {
-    const crumb = (b: Props) => c.page.addBreadcrumb(b);
+    const crumb = (b: Props) => addBreadcrumb(c, c.page, b);
     const onClick = (e: MouseEvent) => crumb({ category: 'ui.click', message: selector(e.target as Element) });
     document.addEventListener('click', onClick, true);
     let from = location.pathname;

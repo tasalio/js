@@ -1,11 +1,11 @@
 import { identify as coreIdentify, track as coreTrack, traits } from '@tasalio/core/client';
 import { remoteConfig } from '@tasalio/core/config';
-import { DEVICE_DEFAULTS, DEVICE_SCHEMA, DeviceClient, type DeviceOptions, type Saved, type Store } from '@tasalio/core/device';
+import { DEVICE_DEFAULTS, DeviceClient, setConsent, type DeviceOptions, type Saved, type Store } from '@tasalio/core/device';
 import { capture, captureMessage as coreMessage, installNoise, type Exception, type Hint } from '@tasalio/core/errors';
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import type { Breadcrumb, EventName, EventProps, Integration } from '@tasalio/core/options';
 import { onRequest } from '@tasalio/core/patch';
-import { newTrace, type Scope } from '@tasalio/core/scope';
+import { addBreadcrumb as crumb, fork, handle, newTrace, register as reg, setContext as ctx, setTag as tag, setTags as tags, setUser as user, unregister as unreg, type ScopeHandle } from '@tasalio/core/scope';
 import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { hex, isObj, timer, within, type Props } from '@tasalio/core/util';
 import { VERSION } from './version';
@@ -41,7 +41,7 @@ export class MobileClient extends DeviceClient {
   private saving?: ReturnType<typeof setTimeout>;
 
   constructor(options: unknown, storage: Storage | undefined, private info: Props, defaults: Integration[]) {
-    super(options, 'tasalio-react-native', VERSION, true, DEVICE_SCHEMA, { ...DEVICE_DEFAULTS, persistence: 'storage' });
+    super(options, 'tasalio-react-native', VERSION, true, {}, { ...DEVICE_DEFAULTS, persistence: 'storage' });
     if (!this.d) {
       this.waiting = undefined;
       return;
@@ -158,7 +158,7 @@ export const network = (): Integration =>
       const ids = c.actor();
       return {
         headers: propagates(req.url, c.targets) ? { traceparent: traceparent(c.page.trace, hex(8)), baggage: baggage('', { device_id: ids.device_id, session_id: ids.session_id }), ...(c.page.trace.ts ? { tracestate: c.page.trace.ts } : {}) } : undefined,
-        done: (status, ms) => c.page.addBreadcrumb({ category: 'fetch', type: 'http', level: status === 0 || status >= 400 ? 'error' : 'info', data: { method: req.method, url, status_code: status, duration_ms: ms } }),
+        done: (status, ms) => crumb(c, c.page, { category: 'fetch', type: 'http', level: status === 0 || status >= 400 ? 'error' : 'info', data: { method: req.method, url, status_code: status, duration_ms: ms } }),
       };
     }),
   );
@@ -200,7 +200,7 @@ export function screen(name: string, properties?: Record<string, unknown>): void
   when((c) => {
     if (typeof name !== 'string' || !name) return c.log.warn('screen needs a name; nothing was sent');
     if (name === c.screen) return;
-    c.page.addBreadcrumb({ category: 'navigation', data: { from: c.screen, to: name } });
+    crumb(c, c.page, { category: 'navigation', data: { from: c.screen, to: name } });
     c.screen = c.page.route = name;
     c.page.trace = sample(newTrace(), c.o.tracesSampleRate);
     coreTrack(c, '$screen', { ...(isObj(properties) ? properties : {}), $screen_name: name }, undefined, true);
@@ -211,29 +211,29 @@ export const identify = (userId: string | number, set?: Record<string, unknown> 
 export const setTraits = (set?: Record<string, unknown> | null, setOnce?: Record<string, unknown> | null): void => when((c) => traits(c, undefined, { $set: set, $set_once: setOnce }));
 export const unsetTraits = (keys: string[]): void => when((c) => traits(c, undefined, { $unset: keys }));
 /** `setUser(null)` is `reset()`: logout. */
-export const setUser = (user: string | number | { id: string | number } | null): void => when((c) => c.page.setUser(user));
+export const setUser = (u: string | number | { id: string | number } | null): void => when((c) => user(c, c.page, u));
 /** Logout: a new device id, no user, session or registered properties. Call it when someone signs out. */
 export const reset = (): void => when((c) => c.reset());
-export const register = (properties: Record<string, unknown>): void => when((c) => c.page.register(properties));
-export const registerOnce = (properties: Record<string, unknown>): void => when((c) => c.page.registerOnce(properties));
-export const unregister = (key: string): void => when((c) => c.page.unregister(key));
-export const setTag = (key: string, value: string | number | boolean): void => when((c) => c.current.setTag(key, value));
-export const setTags = (tags: Record<string, string | number | boolean>): void => when((c) => c.current.setTags(tags));
-export const setContext = (name: string, context: Record<string, unknown> | null): void => when((c) => c.current.setContext(name, context));
-export const addBreadcrumb = (crumb: Breadcrumb): void => when((c) => c.current.addBreadcrumb(crumb));
-export const optIn = (): void => when((c) => c.setConsent('granted'));
-export const optOut = (): void => when((c) => c.setConsent('denied'));
+export const register = (properties: Record<string, unknown>): void => when((c) => reg(c, c.page, properties));
+export const registerOnce = (properties: Record<string, unknown>): void => when((c) => reg(c, c.page, properties, true));
+export const unregister = (key: string): void => when((c) => unreg(c, c.page, key));
+export const setTag = (key: string, value: string | number | boolean): void => when((c) => tag(c, c.current, key, value));
+export const setTags = (map: Record<string, string | number | boolean>): void => when((c) => tags(c, c.current, map));
+export const setContext = (name: string, context: Record<string, unknown> | null): void => when((c) => ctx(c, c.current, name, context));
+export const addBreadcrumb = (b: Breadcrumb): void => when((c) => crumb(c, c.current, b));
+export const optIn = (): void => when((c) => setConsent(c, 'granted'));
+export const optOut = (): void => when((c) => setConsent(c, 'denied'));
 export const addIntegration = (integration: Integration): void => when((c) => c.use(integration));
 
 /** Runs `fn` with tags and context that last until it returns. Returns what `fn` returns; its exception goes through. */
-export function withScope<T>(fn: (scope: Scope) => T): T | undefined {
+export function withScope<T>(fn: (scope: ScopeHandle) => T): T | undefined {
   const c = get();
-  if (typeof fn !== 'function') return void c?.log.warn('withScope takes a function; ignored');
-  if (!c) return fn(undefined as never);
+  if (typeof fn !== 'function') return void c?.log.warn('withScope: needs a function');
+  if (!c) return fn(handle(c));
   const previous = c.current;
-  c.current = previous.clone();
+  c.current = fork(previous);
   try {
-    return fn(c.current);
+    return fn(handle(c, c.current));
   } finally {
     c.current = previous;
   }

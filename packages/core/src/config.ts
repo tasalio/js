@@ -29,7 +29,7 @@ export function apply(c: Core, body: Props): void {
   const wanted = isObj(min) ? str(min[c.lib] ?? '') : '';
   const off = body['enabled'] === false;
   if (off || (wanted && newer(wanted, c.version))) {
-    if (!off) c.log.warn(`this SDK (${c.lib} ${c.version}) is below the project's minimum version ${wanted} and sends nothing; please upgrade`);
+    if (!off) c.log.warn(`${c.lib} ${c.version} is below the project's minimum ${wanted}; nothing is sent. Upgrade`);
     for (const r of d.routes) r.q = [];
     d.stopped = true;
     c.d = undefined;
