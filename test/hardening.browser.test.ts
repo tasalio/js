@@ -233,3 +233,37 @@ it('replay does not start when a selector is not valid CSS, and says so', async 
   expect(sdk.getReplayId()).toBeUndefined();
   expect(warned.join()).toMatch(/selector "#ok, \]\[" is not valid/);
 });
+
+it('a failing ingest never reaches the page: down, slow, 500, 429, 413, reset, garbage', async () => {
+  const faults: Record<string, () => Promise<Response>> = {
+    down: () => Promise.reject(new TypeError('Failed to fetch')),
+    slow: () => new Promise<Response>((r) => setTimeout(() => r(new Response('{}', { status: 202 })), 10_000)),
+    500: async () => new Response('oops', { status: 500 }),
+    429: async () => new Response('', { status: 429, headers: { 'retry-after': 'soon' } }),
+    413: async () => new Response('', { status: 413 }),
+    reset: async () => new Response(new ReadableStream({ start: (c) => c.error(new TypeError('network reset')) }), { status: 202 }),
+    garbage: async () => new Response('\u0000{not json', { status: 200, headers: { 'content-type': 'application/json' } }),
+  };
+  const unhandled: unknown[] = [];
+  const catcher = (e: PromiseRejectionEvent) => unhandled.push(e.reason);
+  addEventListener('unhandledrejection', catcher);
+  try {
+    for (const [name, fault] of Object.entries(faults)) {
+      const { c } = start({ transport: fault, flushIntervalMs: 50 });
+      const t = performance.now();
+      for (let i = 0; i < 50; i++) {
+        sdk.track('fault', { i });
+        sdk.captureException(new Error(`${name} ${i}`));
+      }
+      expect(performance.now() - t, name).toBeLessThan(250);
+      await Promise.race([sdk.flush(), tick(200)]);
+      c.hide();
+      await tick(100);
+      await sdk.close(0);
+      wipe();
+    }
+    expect(unhandled).toEqual([]);
+  } finally {
+    removeEventListener('unhandledrejection', catcher);
+  }
+});
