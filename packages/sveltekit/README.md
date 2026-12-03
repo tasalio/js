@@ -1,0 +1,32 @@
+# @tasalio/sveltekit
+
+Tasalio for SvelteKit 2 and 3. MIT.
+
+```sh
+npm i @tasalio/sveltekit
+```
+
+```ts
+// src/hooks.server.ts (TASALIO_KEY = the secret key)
+import { tasalio } from '@tasalio/sveltekit';
+export const { handle, handleError } = tasalio();
+
+// src/hooks.client.ts
+import { PUBLIC_TASALIO_KEY } from '$env/static/public';
+import { tasalio } from '@tasalio/sveltekit/client';
+export const { handleError } = tasalio({ key: PUBLIC_TASALIO_KEY });
+```
+
+```svelte
+<!-- src/routes/+layout.svelte: page views after client navigation, grouped by route id -->
+<script>
+  import { routes } from '@tasalio/sveltekit/client';
+  routes();
+</script>
+```
+
+With a `handle` of your own, compose them: `export const handle = sequence(tasalio().handle, yours)`.
+
+Unexpected errors from loads, endpoints, actions and rendering are reported on both sides (not `error(4xx)`, redirects or not-found) and still logged as SvelteKit would. Each server request gets its own scope with the page's trace and visitor, and a span named by its route id (`GET /users/[id]`); every page view, event and error carries the route id as `$route`. Server functions come from `@tasalio/node` (`logger`, `startSpan`, `track`); browser functions from `@tasalio/browser`.
+
+On Node adapters (`adapter-node`, Vercel's Node runtime) everything works with `init` alone. Edge adapters are not covered yet.
