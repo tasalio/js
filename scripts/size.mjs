@@ -1,6 +1,7 @@
 // Gzipped size of what an app ships, bundled and minified from the built packages. Fails over budget.
+import { parse } from 'acorn';
 import { build } from 'esbuild';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
 const dist = new URL('../packages/browser/dist/', import.meta.url).pathname;
@@ -29,5 +30,14 @@ for (const [name, size, ceiling] of [
   const over = size > ceiling * 1024;
   failed ||= over;
   console.log(`${over ? 'FAIL' : 'ok  '} ${name.padEnd(34)} ${kb(size).padStart(9)} / ${ceiling} KB`);
+}
+// The support policy promises ES2020 browsers (Chrome 80, Firefox 78, Safari 14): no newer syntax ships.
+for (const f of readdirSync(dist).filter((f) => f.endsWith('.js'))) {
+  try {
+    parse(readFileSync(dist + f, 'utf8'), { ecmaVersion: 2020, sourceType: f.endsWith('.min.js') ? 'script' : 'module' });
+  } catch (e) {
+    failed = true;
+    console.log(`FAIL ${f} is not ES2020: ${e.message}`);
+  }
 }
 process.exit(failed ? 1 : 0);
