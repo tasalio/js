@@ -33,11 +33,12 @@ export interface Als<T> {
 }
 
 const SCHEMA = { initialScope: 'o', captureConsole: 'b', processHandlers: 'b', spool: 's', contextLines: 'n' } as const;
-const env = (name: string): string | undefined => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[name] || undefined;
+type Env = (name: string) => string | undefined;
+const env: Env = (name) => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[name] || undefined;
 const RELEASE_VARS = ['TASALIO_RELEASE', 'VERCEL_GIT_COMMIT_SHA', 'RENDER_GIT_COMMIT', 'RAILWAY_GIT_COMMIT_SHA', 'HEROKU_SLUG_COMMIT', 'CF_PAGES_COMMIT_SHA', 'SOURCE_VERSION', 'GITHUB_SHA'];
 
 /** Options from the code, with `TASALIO_*` variables filling what it left unset (spec section 1). */
-function withEnv(input: unknown): Props {
+export function withEnv(input: unknown, env: Env): Props {
   const o: Props = isObj(input) ? { ...input } : {};
   const fill = (k: string, v: unknown) => o[k] === undefined && v !== undefined && (o[k] = v);
   fill('key', env('TASALIO_KEY'));
@@ -81,6 +82,9 @@ interface Live {
 export class ServerClient extends Core {
   readonly global: Scope = newScope();
   fetch: Fetch;
+  zip: (text: string) => Promise<Uint8Array | null>;
+  /** Paths that get a scope but no SERVER span, such as a framework's static files. */
+  ignorePath?: (path: string) => boolean;
   private spans = new Map<string, number>();
 
   constructor(
@@ -88,15 +92,19 @@ export class ServerClient extends Core {
     public als: Als<Scope> | undefined,
     defaults: Integration[] = [],
     lib = 'tasalio-node',
+    /** How this runtime sends and compresses: Node passes `node:https` and `node:zlib`. */
+    io: { fetch?: Fetch; zip?: (text: string) => Promise<Uint8Array | null> } = {},
   ) {
-    super(withEnv(options), lib, VERSION, false, SCHEMA, { flushAt: 100 });
-    this.fetch = (this.o.transport as Fetch | undefined) ?? (globalThis.fetch.bind(globalThis) as Fetch);
+    super(withEnv(options, env), lib, VERSION, false, SCHEMA, { flushAt: 100 });
+    this.fetch = (this.o.transport as Fetch | undefined) ?? io.fetch ?? (globalThis.fetch.bind(globalThis) as Fetch);
+    this.zip = io.zip ?? gzip;
     const seed = isObj(this.o['initialScope']) ? this.o['initialScope'] : {};
     this.global.user = validId(seed['userId']);
     this.global.device = validId(seed['deviceId']);
     if (isObj(seed['tags'])) setTags(this, this.global, seed['tags']);
     const d = this.d;
     if (!d) return;
+    d.maxBytes = 16 * 1024 * 1024;
     installNoise(this);
     const resource = JSON.stringify({
       attributes: attrs({
@@ -162,10 +170,10 @@ export class ServerClient extends Core {
 
   send(path: string, body: string, compress: boolean): Promise<Reply> {
     return (async () => {
-      const zipped = compress && body.length >= 1024 ? await gzip(body) : null;
+      const zipped = compress && body.length >= 1024 ? await this.zip(body) : null;
       const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` };
       if (zipped) headers['Content-Encoding'] = 'gzip';
-      return post(this.fetch, this.o.host + path, { body: zipped ?? body, headers }, this.o.requestTimeoutMs);
+      return post(this.fetch, this.o.host + path, { body: (zipped ?? body) as BodyInit, headers }, this.o.requestTimeoutMs);
     })();
   }
 
@@ -291,7 +299,7 @@ export class ServerClient extends Core {
       }
     })();
     const live: Live = { trace: scope.trace, name: '', kind: 2, start: now(), attributes: {} };
-    let done = false;
+    let done = this.guard('ignorePath', () => this.ignorePath?.(path)) === true;
     const finish = (status: number, route?: string) => {
       if (done) return;
       done = true;
@@ -302,6 +310,11 @@ export class ServerClient extends Core {
       this.als ? this.als.run(scope, () => this.endSpan(live)) : this.endSpan(live);
     };
     return this.withScope(() => fn(finish), scope);
+  }
+
+  /** The SDK's own requests, which get no span. */
+  ingest(url: string): boolean {
+    return url.startsWith(`${this.o.host}/v1/`);
   }
 
   /** `traceparent` and `baggage` for an outgoing request, or nothing when `url` is not a target. */
@@ -318,7 +331,7 @@ export class ServerClient extends Core {
     return {
       headers: targeted ? { traceparent: traceparent(span.trace), baggage: baggage('', { device_id: scope.device, session_id: scope.session }), ...(span.trace.ts ? { tracestate: span.trace.ts } : {}) } : undefined,
       done: (status) => {
-        if (url.startsWith(this.o.host)) return;
+        if (this.ingest(url)) return;
         span.name = method;
         span.error = status === 0 || status >= 500;
         span.attributes = { 'http.request.method': method, 'server.address': host, 'url.full': url.split(/[?#]/)[0], 'http.response.status_code': status || undefined };
@@ -418,39 +431,102 @@ export function api(get: () => ServerClient | undefined) {
   };
 }
 
-type Handler = (request: Request, ...rest: any[]) => Response | Promise<Response>;
+export type Handler = (request: Request, ...rest: any[]) => Response | Promise<Response>;
 type WaitUntil = { waitUntil?(p: Promise<unknown>): void };
+type Later = (p: Promise<unknown>) => void;
 
 /** The platform's `waitUntil`: a handler argument's (Workers, Vercel Edge, Netlify), Supabase's `EdgeRuntime`, or Vercel's request context. */
-export function waitUntil(rest: unknown[] = []): ((p: Promise<unknown>) => void) | undefined {
+export function waitUntil(rest: unknown[] = []): Later | undefined {
   const g = globalThis as { EdgeRuntime?: WaitUntil } & Record<symbol, { get?(): WaitUntil | undefined } | undefined>;
   const at = [...rest, g.EdgeRuntime, g[Symbol.for('@vercel/request-context')]?.get?.()].find((r): r is WaitUntil => isObj(r) && typeof r['waitUntil'] === 'function');
   return at && ((p) => at.waitUntil!(p));
 }
 
+const SERVERLESS = ['AWS_LAMBDA_FUNCTION_NAME', 'LAMBDA_TASK_ROOT', 'VERCEL', 'NETLIFY', 'K_SERVICE', 'FUNCTIONS_WORKER_RUNTIME', 'CF_PAGES'];
+
+/**
+ * Sends what is queued within `shutdownTimeoutMs`, and what was queued while that ran, so a request's
+ * last records leave before the platform freezes.
+ */
+export async function drain(c: ServerClient, ms = c.o.shutdownTimeoutMs): Promise<void> {
+  const end = now() + ms;
+  for (let i = 0; i < 3 && c.d?.size && now() < end; i++) if (!(await within(c.flush(), end - now(), false))) return;
+}
+
+/**
+ * Flushes at the end of a request only where the process may freeze after it: through `waitUntil` when the
+ * platform has one, awaited on serverless platforms without one, and not at all on a long-running server.
+ */
+export function flushIfServerless(c: ServerClient | undefined, rest: unknown[] = [], ms?: number): Promise<void> {
+  if (!c?.d) return Promise.resolve();
+  const later = waitUntil(rest);
+  if (later) {
+    c.d.timers = false;
+    later(drain(c, ms));
+    return Promise.resolve();
+  }
+  return SERVERLESS.some((k) => env(k)) ? drain(c, ms) : Promise.resolve();
+}
+
 /**
  * Wraps a fetch-style handler (Workers, Deno, Bun, Vercel Edge, Supabase Edge Functions, TanStack Start):
  * each request runs in its own scope with a SERVER span, its error is reported, and what it queued is
- * flushed through the platform's `waitUntil` when it has one.
+ * flushed where the runtime may freeze. A streamed body ends the span when it finishes.
  */
 export function wrapFetch<H extends Handler>(client: (rest: unknown[]) => ServerClient | undefined, handler: H): H {
   return (async (request: Request, ...rest: unknown[]) => {
     const c = client(rest);
     if (!c?.d) return handler(request, ...rest);
     return c.request({ method: request.method, url: request.url, headers: (n) => request.headers.get(n) }, async (finish) => {
+      let res: Response;
       try {
-        const res = await handler(request, ...rest);
-        finish(res.status);
-        return res;
+        res = await handler(request, ...rest);
       } catch (error) {
         capture(c, error, { handled: false, mechanism: 'framework' });
         finish(500);
+        await flushIfServerless(c, rest);
         throw error;
-      } finally {
-        const flush = within(c.flush(), 2000, false);
-        waitUntil(rest)?.(flush);
       }
+      const streamed = c.guard('stream', () => stream(res, () => finish(res.status)));
+      if (!streamed) {
+        finish(res?.status);
+        await flushIfServerless(c, rest);
+        return res;
+      }
+      const later = waitUntil(rest);
+      if (later) {
+        c.d!.timers = false;
+        later(within(streamed.ended, 30_000, undefined).then(() => drain(c)));
+      }
+      else void streamed.ended.then(() => flushIfServerless(c, rest));
+      return streamed.res;
     });
   }) as H;
 }
+
+/** A body still being written (no `Content-Length`) is passed through, and `end` runs once it is done or cancelled. */
+function stream(res: Response, end: () => void): { res: Response; ended: Promise<void> } | undefined {
+  if (!(res instanceof Response) || !res.body || res.status === 101 || res.headers.has('content-length') || (res as { webSocket?: unknown }).webSocket) return;
+  let done!: () => void;
+  const ended = new Promise<void>((r) => (done = r)).then(end);
+  const body = res.body.pipeThrough(new TransformStream({ flush: done, cancel: done } as Transformer));
+  return { res: new Response(body, res), ended };
+}
+
+export type Wrap = <H extends Handler>(...a: [handler: H] | [options: ServerOptions | ((env: any) => ServerOptions), handler: H]) => H;
+
+/**
+ * `withTasalio(handler)`, or `withTasalio(options, handler)`: `start` makes the client on the first request
+ * when there is none, from `options` (or a function of the handler's `env`, as on Workers).
+ */
+export const wrapper =
+  (get: () => ServerClient | undefined, start: (options: unknown, env: unknown) => unknown): Wrap =>
+  (...a) => {
+    const [options, handler] = a.length > 1 ? a : [undefined, a[0]];
+    const wrapped = wrapFetch(get, handler as Handler);
+    return (async (request: Request, ...rest: unknown[]) => {
+      if (!get()) await start(typeof options === 'function' ? (options as (env: unknown) => unknown)(rest[0] ?? {}) : options, rest[0]);
+      return wrapped(request, ...rest);
+    }) as never;
+  };
 export type { Scope, Category };

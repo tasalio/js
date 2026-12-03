@@ -112,3 +112,168 @@ it('the OpenTelemetry exporters it configures name the SDK in User-Agent', async
   const c = exporterConfig({ key: 'tsl_sk_x', host: 'https://in.example' });
   expect([c.traces.userAgent, c.logs.userAgent]).toEqual([`tasalio-node/${sdk.VERSION}`, `tasalio-node/${sdk.VERSION}`]);
 });
+
+const listen = async (handler: http.RequestListener) => {
+  const server = http.createServer(handler);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+};
+const events = () => sent.filter((s) => s.path === '/v1/batch').flatMap((s) => s.body['batch'] as Record<string, unknown>[]);
+
+describe('incoming node:http scope', () => {
+  it('a raw body reader keeps the request scope, and the client scope stays clean', async () => {
+    const c = start();
+    const { server, url } = await listen((req, res) => {
+      req.on('data', () => {});
+      req.on('end', () => {
+        sdk.setUser('u1');
+        sdk.track('posted');
+        res.end('ok');
+      });
+    });
+    await fetch(url, { method: 'POST', body: 'x'.repeat(100_000), headers: { baggage: 'tasalio.device_id=d-raw' } }).then((r) => r.text());
+    server.close();
+    await sdk.flush();
+    expect(events()[0]).toMatchObject({ name: 'posted', user_id: 'u1', device_id: 'd-raw' });
+    expect(c.global.user).toBeUndefined();
+  });
+
+  it('on Vercel each response hands a flush to waitUntil', async () => {
+    const later: Promise<unknown>[] = [];
+    const g = globalThis as Record<symbol, unknown>;
+    g[Symbol.for('@vercel/request-context')] = { get: () => ({ waitUntil: (p: Promise<unknown>) => later.push(p) }) };
+    try {
+      start();
+      const { server, url } = await listen((_req, res) => {
+        sdk.track('served');
+        res.end('ok');
+      });
+      await fetch(url).then((r) => r.text());
+      await Promise.all(later);
+      server.close();
+      expect(later).toHaveLength(1);
+      expect(events().map((e) => e['name'])).toEqual(['served']);
+    } finally {
+      delete g[Symbol.for('@vercel/request-context')];
+    }
+  });
+
+  it('paths the framework marks get a scope but no span', async () => {
+    const c = start();
+    c.ignorePath = (p) => p.startsWith('/_next/static/');
+    const { server, url } = await listen((_req, res) => res.end('ok'));
+    await fetch(`${url}/_next/static/a.js`).then((r) => r.text());
+    await fetch(`${url}/page`).then((r) => r.text());
+    server.close();
+    await sdk.flush();
+    expect(spans().filter((s) => s['kind'] === 2).map((s) => s['name'])).toEqual(['GET /page']);
+  });
+});
+
+describe('outgoing fetch', () => {
+  it('a fetch taken before init still sends a CLIENT span and the trace', async () => {
+    const early = globalThis.fetch;
+    const seen: (string | undefined)[] = [];
+    const { server, url } = await listen((req, res) => (seen.push(req.headers.traceparent as string | undefined), res.end('ok')));
+    start();
+    await sdk.enterScope(() => early(`${url}/down`).then((r) => r.text()));
+    await sdk.flush();
+    server.close();
+    expect(seen[0]).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(spans().find((s) => s['kind'] === 3)!['name']).toBe('GET');
+  });
+});
+
+describe('the Node transport', () => {
+  it('goes through HTTP_PROXY, and straight past it for NO_PROXY hosts', async () => {
+    const proxied: string[] = [];
+    const proxy = await listen((req, res) => (proxied.push(req.url ?? ''), req.resume().on('end', () => res.writeHead(202).end('{}'))));
+    process.env['HTTP_PROXY'] = proxy.url;
+    try {
+      const c = sdk.init({ key: 'tsl_sk_test', host: 'http://ingest.invalid', processHandlers: false, contextLines: 0 });
+      sdk.track('via proxy', {}, { userId: 'u1' });
+      expect(await c.flush()).toBe(true);
+      expect(proxied).toContain('http://ingest.invalid/v1/batch');
+      await c.close(0);
+      delete (globalThis as { __tasalio_node__?: unknown }).__tasalio_node__;
+      process.env['NO_PROXY'] = 'ingest.invalid';
+      const direct = sdk.init({ key: 'tsl_sk_test', host: 'http://ingest.invalid', processHandlers: false, contextLines: 0, requestTimeoutMs: 2000 });
+      proxied.length = 0;
+      sdk.track('direct', {}, { userId: 'u1' });
+      expect(await direct.flush()).toBe(false);
+      expect(proxied).toEqual([]);
+    } finally {
+      delete process.env['HTTP_PROXY'];
+      delete process.env['NO_PROXY'];
+      proxy.server.close();
+    }
+  });
+
+  it('gzips with node:zlib', async () => {
+    const c = start();
+    expect(gunzipSync((await c.zip('a'.repeat(2000)))!).toString()).toBe('a'.repeat(2000));
+  });
+
+  it('holds at most 16 MiB, dropping the oldest events first', () => {
+    const c = sdk.init({ key: 'tsl_sk_test', host: 'https://ingest.test', transport: () => new Promise(() => {}), processHandlers: false, contextLines: 0, flushAt: 1e9 });
+    for (let i = 0; i < 40; i++) sdk.track('big', { blob: 'x'.repeat(1_000_000) }, { userId: 'u1' });
+    expect(c.d!.bytes).toBeLessThanOrEqual(16 * 1024 * 1024);
+    expect(c.d!.size).toBeGreaterThan(10);
+  });
+});
+
+describe('serverless flush', () => {
+  it('does nothing on a long-running server, waits on serverless platforms, and goes through waitUntil when there is one', async () => {
+    start();
+    sdk.track('a', {}, { userId: 'u1' });
+    await sdk.flushIfServerless();
+    expect(events()).toEqual([]);
+    process.env['AWS_LAMBDA_FUNCTION_NAME'] = 'fn';
+    try {
+      await sdk.flushIfServerless();
+    } finally {
+      delete process.env['AWS_LAMBDA_FUNCTION_NAME'];
+    }
+    expect(events()).toHaveLength(1);
+    const later: Promise<unknown>[] = [];
+    sdk.track('b', {}, { userId: 'u1' });
+    await sdk.flushIfServerless({ waitUntil: (p) => later.push(p) });
+    await Promise.all(later);
+    expect(events()).toHaveLength(2);
+  });
+
+  it('a streamed body ends the span when it is done, then flushes', async () => {
+    start();
+    const later: Promise<unknown>[] = [];
+    let push!: (s: string | null) => void;
+    const body = new ReadableStream<Uint8Array>({ start: (ctl) => void (push = (s) => (s === null ? ctl.close() : ctl.enqueue(new TextEncoder().encode(s)))) });
+    const handler = sdk.withTasalio(async () => new Response(body));
+    const res = await handler(new Request('https://app.test/stream'), { waitUntil: (p: Promise<unknown>) => later.push(p) });
+    push('a');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sdk.getClient()!.d!.routes.find((r) => r.path === '/v1/traces')!.q).toHaveLength(0);
+    push(null);
+    expect(await res.text()).toBe('a');
+    await Promise.all(later);
+    expect(spans().map((s) => s['name'])).toEqual(['GET /stream']);
+  });
+});
+
+it('context lines come from source files only, never a .env or minified file a stack names', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'tsl-ctx-'));
+  for (const f of ['.env', 'a.min.js', 'ok.js']) writeFileSync(join(dir, f), 'line one\nline two\n');
+  sdk.init({ key: 'tsl_sk_test', host: 'https://ingest.test', transport, processHandlers: false });
+  const error = new Error('forged');
+  error.stack = `Error: forged\n    at a (${join(dir, '.env')}:1:1)\n    at b (${join(dir, 'a.min.js')}:2:1)\n    at c (${join(dir, 'ok.js')}:2:1)`;
+  sdk.captureException(error);
+  await sdk.flush();
+  const frames = (sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { exceptions: { stack: { file: string; context_line?: string }[] }[] }[])[0]!.exceptions[0]!.stack;
+  expect(frames.map((f) => [f.file.split('/').pop(), f.context_line])).toEqual([
+    ['ok.js', 'line two'],
+    ['a.min.js', undefined],
+    ['.env', undefined],
+  ]);
+});
