@@ -4,7 +4,10 @@ Tasalio for Next.js 14+, App and Pages Router. MIT.
 
 ```sh
 npm i @tasalio/nextjs @tasalio/node
+npm i -D @tasalio/cli   # debug ids and source maps
 ```
+
+## App Router
 
 ```ts
 // next.config.ts
@@ -17,6 +20,7 @@ export { register, onRequestError } from '@tasalio/nextjs';
 // instrumentation-client.ts (NEXT_PUBLIC_TASALIO_KEY = the public key)
 import { init } from '@tasalio/nextjs/client';
 init({ host: '/t' });
+export { onRouterTransitionStart } from '@tasalio/nextjs/client';
 
 // app/error.tsx and app/global-error.tsx
 'use client';
@@ -27,4 +31,54 @@ export default function Error({ error }: { error: Error & { digest?: string } })
 }
 ```
 
-Server components, route handlers, server actions and middleware report through `onRequestError` (redirects and `notFound()` are skipped), joined to the browser's trace, device and session. Server code logs with `logger` from `@tasalio/node`. With `@vercel/otel`, export Next's spans to Tasalio with `new OTLPHttpJsonTraceExporter(tasalioExporter())`.
+`onRouterTransitionStart` (Next 15.3+) makes each navigation one page view, sent once the new page is in the address bar. Without it, page views follow the browser's history.
+
+## Pages Router
+
+`next.config`, `instrumentation.ts` and `instrumentation-client.ts` are the same. Errors the browser renders `_error` for are reported from `pages/_error.tsx`; errors on the server reach `onRequestError`.
+
+```tsx
+// pages/_error.tsx
+import NextError, { type ErrorProps } from 'next/error';
+import type { NextPageContext } from 'next';
+import { reportPagesError } from '@tasalio/nextjs/client';
+
+const Error = ({ statusCode }: ErrorProps) => <NextError statusCode={statusCode} />;
+Error.getInitialProps = (context: NextPageContext) => {
+  reportPagesError(context);
+  return NextError.getInitialProps(context);
+};
+export default Error;
+```
+
+## Server errors
+
+Server components, route handlers, server actions, middleware and Pages Router pages and API routes report through `onRequestError`, joined to the browser's trace, device and session. Redirects, `notFound()` and Next's rendering bailouts are not errors and are skipped. Server code logs with `logger` from `@tasalio/node`.
+
+## OpenTelemetry with `@vercel/otel`
+
+```sh
+npm i @vercel/otel
+```
+
+```ts
+// instrumentation.ts
+export { register, onRequestError } from '@tasalio/nextjs/otel';
+```
+
+Next's own spans then go to Tasalio with the visitor's user, device and session, and Tasalio's own tracer stays off so no span is sent twice. To configure `@vercel/otel` yourself, use `new OTLPHttpJsonTraceExporter(tasalioExporter())` from `@tasalio/nextjs`.
+
+## Source maps and debug ids
+
+With `@tasalio/cli` installed and `TASALIO_CLI_KEY` set in the build, `withTasalio()` turns on browser source maps and, after the build (Turbopack or webpack), stamps a debug id into every client and server chunk, uploads the maps, and deletes the client maps so they are not served. A failed upload warns and keeps the maps; the build finishes either way.
+
+| Option | Default | |
+|---|---|---|
+| `tunnelRoute` | none | Serve ingest from your own domain under this path, past ad blockers. Set the browser's `host` to it |
+| `host` | `https://in.tasalio.com` | Ingest address the tunnel forwards to |
+| `sourceMaps` | `true` | `false` turns off maps, debug ids and the upload |
+| `release` | detected | The release the maps are filed under |
+| `strict` | `false` | Fail the build when stamping or uploading fails (`TASALIO_STRICT`) |
+| `deleteSourcemapsAfterUpload` | `true` | Delete client maps once uploaded |
+
+This runs from `compiler.runAfterProductionCompile`, which Next has from 15.4. On older versions, add `@tasalio/cli/webpack` to the webpack config instead.
