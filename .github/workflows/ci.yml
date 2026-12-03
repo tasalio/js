@@ -11,7 +11,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
@@ -38,7 +38,7 @@ jobs:
           - { os: ubuntu-latest, node: 26 }
           - { os: windows-latest, node: 24 }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
@@ -52,7 +52,7 @@ jobs:
     # withTasalio on Bun and Deno, in their own images.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
@@ -66,11 +66,11 @@ jobs:
     # tasalio/spec is private: the copy check and the e2e apps (against its mock ingest) need a SPEC_TOKEN secret.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - if: env.HAS_SPEC_TOKEN != 'true'
         run: echo "::warning::SPEC_TOKEN is not set, so the spec copy check and the e2e apps were skipped"
       - if: env.HAS_SPEC_TOKEN == 'true'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: tasalio/spec
           path: tasalio-spec
