@@ -1,0 +1,45 @@
+{
+  "name": "@tasalio/astro",
+  "version": "0.0.0",
+  "description": "Tasalio for Astro: page views, errors and events on every page, and server errors, logs and traces for on-demand routes.",
+  "keywords": ["tasalio", "astro", "astro-integration", "withastro", "error-tracking", "analytics"],
+  "homepage": "https://tasalio.com/docs/install/astro",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.cts",
+  "exports": {
+    ".": {
+      "import": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+      "require": { "types": "./dist/index.d.cts", "default": "./dist/index.cjs" }
+    },
+    "./client": {
+      "import": { "types": "./dist/client.d.ts", "default": "./dist/client.js" },
+      "require": { "types": "./dist/client.d.cts", "default": "./dist/client.cjs" }
+    },
+    "./middleware": {
+      "import": { "types": "./dist/middleware.d.ts", "default": "./dist/middleware.js" },
+      "require": { "types": "./dist/middleware.d.cts", "default": "./dist/middleware.cjs" }
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": { "*": { "client": ["./dist/client.d.cts"], "middleware": ["./dist/middleware.d.cts"] } },
+  "files": ["dist", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@tasalio/browser": "workspace:*",
+    "@tasalio/node": "workspace:*"
+  },
+  "peerDependencies": {
+    "astro": ">=5"
+  },
+  "devDependencies": {
+    "astro": "^7.4.0"
+  },
+  "publishConfig": { "access": "public", "provenance": true }
+}
