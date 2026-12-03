@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { decide, held, retryAfter } from '../packages/core/src/decide';
+import { Dispatcher, type DispatcherOptions, type Reply, type Send } from '../packages/core/src/dispatcher';
+import { Log } from '../packages/core/src/log';
 import { parseStack } from '../packages/core/src/errors';
 import * as L from '../packages/core/src/limits';
 import { newTrace } from '../packages/core/src/scope';
@@ -91,5 +93,49 @@ describe('contracts', () => {
     expect(L.DENY_MESSAGES).toEqual(filter.denyMessageSubstrings);
     expect(L.NON_APP_SCHEMES).toEqual(filter.nonAppFrameSchemes);
     expect(L.BROWSER_NOISE.map(String)).toEqual(filter.browserNoisePatterns);
+  });
+});
+
+describe('dispatcher', () => {
+  const log = new Log();
+  const make = (send: Send, extra: Partial<DispatcherOptions> = {}) => new Dispatcher({ send, log, maxQueueSize: 1000, context: '{}', ...extra });
+  const reply = (status: number, headers: Partial<Reply> = {}): Reply => ({ status, body: null, retryAfter: 0, categories: '', ...headers });
+  const event = (pad = 0) => JSON.stringify({ name: 'e', timestamp: new Date().toISOString(), p: 'x'.repeat(pad) });
+
+  it('caps the queue in bytes, oldest events first, errors kept', () => {
+    const d = make(async () => reply(202), { maxQueueBytes: 10_000 });
+    d.push('error', event(3000));
+    for (let i = 0; i < 10; i++) d.push('event', event(1000));
+    expect(d.bytes).toBeLessThanOrEqual(10_000);
+    expect(d.routes[0]!.q).toHaveLength(1);
+  });
+
+  it('coming online lifts its own backoff, not a 429 hold', async () => {
+    let status = 429;
+    const d = make(async () => reply(status, { retryAfter: 600 }));
+    d.push('event', event());
+    await d.flush();
+    d.online();
+    expect(d.isHeld(['event'])).toBe(true);
+    status = 0;
+    d.push('error', event());
+    await d.flush();
+    expect(d.isHeld(['error'])).toBe(true);
+    d.online();
+    expect(d.isHeld(['error'])).toBe(false);
+  });
+
+  it('an endpoint that never answers is backed off further, not retried every 3 seconds', async () => {
+    const d = make(async () => reply(0));
+    d.push('event', event());
+    for (let i = 0; i < 3; i++) {
+      (d as unknown as { until: Map<string, number> }).until.clear();
+      await d.flush();
+    }
+    expect(d.size).toBe(0);
+    d.push('event', event());
+    await d.flush();
+    const wait = (d as unknown as { until: Map<string, number> }).until.get('event')! - Date.now();
+    expect(wait).toBeGreaterThan(4500);
   });
 });

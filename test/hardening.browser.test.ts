@@ -1,0 +1,233 @@
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { nativeFetch } from '../packages/core/src/patch';
+import * as sdk from '../packages/browser/src/index';
+import { replay } from '../packages/browser/src/replay';
+import { Ingest, type Props } from './runner';
+
+const wipe = () => {
+  localStorage.clear();
+  sessionStorage.clear();
+  for (const c of document.cookie.split(';')) {
+    const name = c.split('=')[0]!.trim();
+    if (name) document.cookie = `${name}=; Max-Age=0; Path=/`;
+  }
+  delete (globalThis as { __tasalio__?: unknown }).__tasalio__;
+};
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+const start = (extra: Props = {}, ingest = new Ingest()) => {
+  const c = sdk.createClient({ key: 'tsl_pk_test', host: 'https://ingest.test', transport: ingest.transport, filterBots: false, ...extra } as sdk.BrowserOptions);
+  return { c, ingest };
+};
+const events = (ingest: Ingest, name: string) => ingest.wire.filter((w) => w.value['name'] === name).map((w) => w.value);
+
+beforeEach(wipe);
+afterEach(async () => {
+  await sdk.getClient()?.close(0);
+  wipe();
+});
+
+it('a logout in another tab applies here: no old user with the new device', async () => {
+  const { ingest } = start();
+  sdk.identify('u1');
+  sdk.track('before');
+  // What reset() in another tab leaves in the shared storage.
+  localStorage.removeItem('tsl_uid');
+  const other = crypto.randomUUID();
+  document.cookie = `tsl_did=${other}; Path=/`;
+  localStorage.setItem('tsl_did', other);
+  sdk.track('after');
+  await sdk.flush();
+  expect(events(ingest, 'before')[0]).toMatchObject({ user_id: 'u1' });
+  const after = events(ingest, 'after')[0]!;
+  expect(after['user_id']).toBeUndefined();
+  expect(after['device_id']).toBe(other);
+});
+
+it('an opt-out in another tab applies here: cookieless, and no new device is minted', async () => {
+  const { ingest } = start();
+  sdk.track('before');
+  for (const k of ['tsl_did', 'tsl_ses']) (document.cookie = `${k}=; Max-Age=0; Path=/`), localStorage.removeItem(k);
+  document.cookie = 'tsl_consent=0; Path=/';
+  sdk.track('after');
+  await sdk.flush();
+  expect(events(ingest, 'after')[0]!['device_id']).toBeUndefined();
+  expect(document.cookie).not.toContain('tsl_did=');
+});
+
+it('registered properties follow another tab', async () => {
+  const { c } = start();
+  sdk.register({ plan: 'pro' });
+  localStorage.setItem('tsl_props', JSON.stringify({ plan: 'team' }));
+  dispatchEvent(new StorageEvent('storage', { key: 'tsl_props' }));
+  expect(c.page.props).toEqual({ plan: 'team' });
+});
+
+it('page exit sends everything within one keepalive budget, and keeps records until they are accepted', async () => {
+  const seen: RequestInit[] = [];
+  const ingest = new Ingest();
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const transport = async (url: string, init: RequestInit) => (init.method === 'POST' && seen.push(init), await held, ingest.transport(url, init));
+  const { c } = start({ transport, flushIntervalMs: 60_000 });
+  for (let i = 0; i < 60; i++) sdk.captureException(new Error(`exit ${i} ${'x'.repeat(2000)}`));
+  for (let i = 0; i < 100; i++) sdk.track('exit', { i, pad: 'y'.repeat(500) });
+  c.hide();
+  const kept = seen.filter((r) => r.keepalive).reduce((n, r) => n + new TextEncoder().encode(String(r.body)).length, 0);
+  expect(kept).toBeLessThanOrEqual(60_000);
+  expect(seen.length).toBeGreaterThan(2);
+  expect(seen.every((r) => r.redirect === 'manual')).toBe(true);
+  expect(c.d!.size).toBe(160);
+  release();
+  for (let i = 0; i < 100 && c.d!.size; i++) await tick(10);
+  expect(c.d!.size).toBe(0);
+  expect(ingest.wire.filter((w) => w.endpoint === '/v1/errors')).toHaveLength(60);
+  expect(events(ingest, 'exit')).toHaveLength(100);
+});
+
+it('page exit honours a hold', async () => {
+  const ingest = new Ingest([{ endpoint: '/v1/batch', status: 429, headers: { 'retry-after': '600' } }]);
+  const { c } = start({}, ingest);
+  sdk.track('a');
+  await sdk.flush();
+  sdk.track('b');
+  c.hide();
+  await tick(10);
+  expect(ingest.requests.filter((r) => r.path === '/v1/batch')).toHaveLength(1);
+});
+
+it('coming back online keeps a hold the server asked for', async () => {
+  const ingest = new Ingest([{ endpoint: '/v1/batch', status: 429, headers: { 'retry-after': '600' } }]);
+  const { c } = start({}, ingest);
+  sdk.track('a');
+  await sdk.flush();
+  dispatchEvent(new Event('online'));
+  await tick(10);
+  expect(c.d!.isHeld(['event'])).toBe(true);
+  expect(ingest.requests.filter((r) => r.path === '/v1/batch')).toHaveLength(1);
+});
+
+it('a duplicated tab takes its own id and queue slot', () => {
+  sessionStorage.setItem('tsl_tab', 'aaaaaaaa');
+  sessionStorage.setItem('tsl_tab_open', '1');
+  const { c } = start();
+  expect(c.tab).not.toBe('aaaaaaaa');
+  expect(c.qkey).toBe(`tsl_q_${c.tab}`);
+});
+
+it('a reload keeps the tab id', () => {
+  sessionStorage.setItem('tsl_tab', 'bbbbbbbb');
+  expect(start().c.tab).toBe('bbbbbbbb');
+});
+
+it('sends past a fetch wrapper that the page or an ad blocker installed', async () => {
+  const original = window.fetch;
+  let wrapped = 0;
+  window.fetch = function (...a: Parameters<typeof fetch>) {
+    wrapped++;
+    return original.apply(this, a);
+  };
+  try {
+    const f = nativeFetch();
+    const res = await f(location.href);
+    expect(res.status).toBe(200);
+    expect(wrapped).toBe(0);
+  } finally {
+    window.fetch = original;
+  }
+});
+
+it('the console wrapper is never unwrapped, so a later wrapper keeps working', async () => {
+  const { c } = start();
+  c.use(sdk.breadcrumbs());
+  const ours = console.log;
+  let theirs = 0;
+  console.log = (...a: unknown[]) => (theirs++, ours(...a));
+  await sdk.close(0);
+  console.log('after close');
+  expect(theirs).toBe(1);
+  expect(typeof console.log).toBe('function');
+});
+
+it('console breadcrumbs stay small for a huge object', () => {
+  const { c } = start();
+  c.use(sdk.breadcrumbs());
+  const big = { list: Array.from({ length: 50_000 }, (_, i) => ({ i, password: 'p' })) };
+  console.debug('state', big);
+  const crumb = c.page.crumbs.at(-1)!;
+  expect(crumb.message!.length).toBeLessThanOrEqual(1024);
+  expect(crumb.message).not.toContain('"p"');
+});
+
+it('no dead click for new tabs, downloads or keyboard clicks', async () => {
+  const { c, ingest } = start({ defaultIntegrations: false });
+  c.use(sdk.clicks());
+  const make = (html: string) => {
+    const box = document.createElement('div');
+    box.innerHTML = html;
+    document.body.append(box);
+    return box.firstElementChild as HTMLElement;
+  };
+  make('<a href="https://example.com/x" target="_blank">new tab</a>').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+  make('<a href="/file.pdf" download>file</a>').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+  make('<button>keyboard</button>').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+  make('<button>dead</button>').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+  await tick(1100);
+  await sdk.flush();
+  expect(events(ingest, '$deadclick').map((e) => (e['payload'] as Props)['$text'])).toEqual(['dead']);
+});
+
+it('a hash router sends a page view per route', async () => {
+  const { ingest } = start({ defaultIntegrations: false, integrations: [sdk.pageviews()] });
+  await tick();
+  history.pushState(null, '', '#section');
+  history.pushState(null, '', '#/users/42');
+  await sdk.flush();
+  const urls = events(ingest, '$pageview').map((e) => (e['context'] as Props)['$current_url']);
+  expect(urls).toEqual([location.origin + location.pathname, location.origin + location.pathname + '#/users/42']);
+  history.pushState(null, '', location.pathname);
+});
+
+it('a runaway loop is cut at 100 events and counted', async () => {
+  const { ingest } = start();
+  for (let i = 0; i < 150; i++) sdk.track('loop');
+  await sdk.flush();
+  await sdk.flush();
+  expect(events(ingest, 'loop')).toHaveLength(100);
+  expect(ingest.reports).toContainEqual({ reason: 'ratelimit', category: 'event', quantity: 50 });
+});
+
+it('replay never records hidden or file input values, nor what a mask covers', async () => {
+  document.body.innerHTML = '<input type="hidden" value="csrf-SECRET1"><input type="file"><input type="password" value="SECRET2"><p class="tsl-mask">SECRET3</p>';
+  const bodies: Uint8Array[] = [];
+  const ingest = new Ingest();
+  const transport = async (url: string, init: RequestInit) => {
+    if (url.includes('/v1/replay')) bodies.push(new Uint8Array(await (init.body as Blob).arrayBuffer()));
+    return ingest.transport(url, init);
+  };
+  start({ transport, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+  await tick(50);
+  (document.querySelector('input[type=password]') as HTMLInputElement).value = 'SECRET4';
+  document.querySelector('input[type=password]')!.dispatchEvent(new Event('input', { bubbles: true }));
+  await tick(50);
+  await sdk.flush();
+  expect(bodies.length).toBeGreaterThan(0);
+  const text = (
+    await Promise.all(
+      bodies.map(async (b) => {
+        const nl = b.indexOf(10);
+        return new Response(new Blob([b.subarray(nl + 1)]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+      }),
+    )
+  ).join('\n');
+  expect(text).toContain('"type":2');
+  expect(text).not.toMatch(/SECRET/);
+  document.body.innerHTML = '';
+});
+
+it('replay does not start when a selector is not valid CSS, and says so', async () => {
+  const warned: string[] = [];
+  start({ logger: { warn: (m: string) => warned.push(m) }, integrations: [replay({ sampleRate: 1, blockSelector: '#ok, ][' })] });
+  await tick(50);
+  expect(sdk.getReplayId()).toBeUndefined();
+  expect(warned.join()).toMatch(/selector "#ok, \]\[" is not valid/);
+});
