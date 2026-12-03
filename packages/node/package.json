@@ -1,0 +1,171 @@
+{
+  "name": "@tasalio/node",
+  "version": "0.0.0",
+  "description": "Tasalio for Node.js, Bun, Deno and edge runtimes: errors, events, logs, traces and heartbeats.",
+  "keywords": [
+    "tasalio",
+    "error-tracking",
+    "logging",
+    "tracing",
+    "opentelemetry",
+    "express",
+    "fastify",
+    "hono",
+    "nestjs",
+    "cloudflare-workers"
+  ],
+  "homepage": "https://tasalio.com/docs/install/node",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.cts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./express": {
+      "import": {
+        "types": "./dist/express.d.ts",
+        "default": "./dist/express.js"
+      },
+      "require": {
+        "types": "./dist/express.d.cts",
+        "default": "./dist/express.cjs"
+      }
+    },
+    "./fastify": {
+      "import": {
+        "types": "./dist/fastify.d.ts",
+        "default": "./dist/fastify.js"
+      },
+      "require": {
+        "types": "./dist/fastify.d.cts",
+        "default": "./dist/fastify.cjs"
+      }
+    },
+    "./hono": {
+      "import": {
+        "types": "./dist/hono.d.ts",
+        "default": "./dist/hono.js"
+      },
+      "require": {
+        "types": "./dist/hono.d.cts",
+        "default": "./dist/hono.cjs"
+      }
+    },
+    "./nest": {
+      "import": {
+        "types": "./dist/nest.d.ts",
+        "default": "./dist/nest.js"
+      },
+      "require": {
+        "types": "./dist/nest.d.cts",
+        "default": "./dist/nest.cjs"
+      }
+    },
+    "./edge": {
+      "import": {
+        "types": "./dist/edge.d.ts",
+        "default": "./dist/edge.js"
+      },
+      "require": {
+        "types": "./dist/edge.d.cts",
+        "default": "./dist/edge.cjs"
+      }
+    },
+    "./otel": {
+      "import": {
+        "types": "./dist/otel.d.ts",
+        "default": "./dist/otel.js"
+      },
+      "require": {
+        "types": "./dist/otel.d.cts",
+        "default": "./dist/otel.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "express": [
+        "./dist/express.d.cts"
+      ],
+      "fastify": [
+        "./dist/fastify.d.cts"
+      ],
+      "hono": [
+        "./dist/hono.d.cts"
+      ],
+      "nest": [
+        "./dist/nest.d.cts"
+      ],
+      "edge": [
+        "./dist/edge.d.cts"
+      ],
+      "otel": [
+        "./dist/otel.d.cts"
+      ]
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/version.mjs && tsup",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "@opentelemetry/auto-instrumentations-node": "*",
+    "@opentelemetry/exporter-logs-otlp-http": "*",
+    "@opentelemetry/exporter-trace-otlp-http": "*",
+    "@opentelemetry/sdk-logs": "*",
+    "@opentelemetry/sdk-node": "*"
+  },
+  "peerDependenciesMeta": {
+    "@opentelemetry/sdk-node": {
+      "optional": true
+    },
+    "@opentelemetry/exporter-trace-otlp-http": {
+      "optional": true
+    },
+    "@opentelemetry/exporter-logs-otlp-http": {
+      "optional": true
+    },
+    "@opentelemetry/auto-instrumentations-node": {
+      "optional": true
+    },
+    "@opentelemetry/sdk-trace": {
+      "optional": true
+    },
+    "@opentelemetry/sdk-logs": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@opentelemetry/auto-instrumentations-node": "^0.83.1",
+    "@opentelemetry/exporter-logs-otlp-http": "^0.302.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
+    "@opentelemetry/sdk-logs": "^3.1.2",
+    "@opentelemetry/sdk-node": "^0.302.0",
+    "@opentelemetry/sdk-trace": "3.1.2",
+    "@tasalio/core": "workspace:*"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

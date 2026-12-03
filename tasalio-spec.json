@@ -2,7 +2,15 @@
   "$schema": "https://raw.githubusercontent.com/tasalio/spec/main/schema/tasalio-spec.schema.json",
   "spec": "1.0.0",
   "lib": "tasalio-browser",
-  "runtimes": ["browser", "server", "edge"],
-  "capabilities": ["common", "server", "browser", "consent", "replay", "otlp", "heartbeats", "config"],
+  "runtimes": [
+    "browser"
+  ],
+  "capabilities": [
+    "common",
+    "browser",
+    "consent",
+    "replay",
+    "config"
+  ],
   "skipped": {}
 }

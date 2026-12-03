@@ -1,0 +1,448 @@
+import { Core, track as coreTrack, identify as coreIdentify, traits, type Actor } from '@tasalio/core/client';
+import { remoteConfig } from '@tasalio/core/config';
+import type { Category, Reply, Route } from '@tasalio/core/dispatcher';
+import { capture, captureMessage as coreMessage, installNoise, type Hint } from '@tasalio/core/errors';
+import { gzip, post, type Fetch } from '@tasalio/core/http';
+import type { CommonOptions, Integration } from '@tasalio/core/options';
+import { newTrace, Scope, type Trace } from '@tasalio/core/scope';
+import { baggage, fromHeaders, propagates, rootSampled, traceparent } from '@tasalio/core/trace';
+import { validId } from '@tasalio/core/traits';
+import { hex, isObj, now, str, within, type Props } from '@tasalio/core/util';
+import { VERSION } from './version';
+
+export interface ServerOptions extends CommonOptions {
+  /** `service.name` on logs and spans. `TASALIO_SERVICE`. */
+  service?: string;
+  /** Send logs (secret key only). Default `true`. */
+  logs?: boolean;
+  /** Send spans (secret key only). Default `true`. */
+  traces?: boolean;
+  beforeSendLog?: CommonOptions['beforeSend'];
+  beforeSendSpan?: CommonOptions['beforeSend'];
+  /** Ids and tags every record starts with. */
+  initialScope?: { userId?: string; deviceId?: string; tags?: Record<string, string> };
+  /** Send `console.*` lines as logs too. Default `false`. */
+  captureConsole?: boolean;
+}
+
+/** What `AsyncLocalStorage` offers; the runtime decides where it comes from. */
+export interface Als<T> {
+  getStore(): T | undefined;
+  run<R>(store: T, fn: () => R): R;
+  enterWith?(store: T): void;
+}
+
+const SCHEMA = { initialScope: 'o', captureConsole: 'b', processHandlers: 'b', spool: 's', contextLines: 'n' } as const;
+const env = (name: string): string | undefined => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[name] || undefined;
+const RELEASE_VARS = ['TASALIO_RELEASE', 'VERCEL_GIT_COMMIT_SHA', 'RENDER_GIT_COMMIT', 'RAILWAY_GIT_COMMIT_SHA', 'HEROKU_SLUG_COMMIT', 'CF_PAGES_COMMIT_SHA', 'SOURCE_VERSION', 'GITHUB_SHA'];
+
+/** Options from the code, with `TASALIO_*` variables filling what it left unset (spec section 1). */
+function withEnv(input: unknown): Props {
+  const o: Props = isObj(input) ? { ...input } : {};
+  const fill = (k: string, v: unknown) => o[k] === undefined && v !== undefined && (o[k] = v);
+  fill('key', env('TASALIO_KEY'));
+  fill('host', env('TASALIO_HOST'));
+  fill('release', RELEASE_VARS.map(env).find(Boolean));
+  fill('environment', env('TASALIO_ENVIRONMENT') ?? env('VERCEL_ENV'));
+  fill('service', env('TASALIO_SERVICE'));
+  const flag = (v: string | undefined) => (v === undefined ? undefined : !/^(0|false|off|no)$/i.test(v));
+  fill('enabled', flag(env('TASALIO_ENABLED')));
+  fill('debug', flag(env('TASALIO_DEBUG')));
+  const rate = Number(env('TASALIO_TRACES_SAMPLE_RATE'));
+  fill('tracesSampleRate', env('TASALIO_TRACES_SAMPLE_RATE') && rate >= 0 && rate <= 1 ? rate : undefined);
+  return o;
+}
+
+const SEVERITY = { trace: 1, debug: 5, info: 9, warn: 13, error: 17, fatal: 21 } as const;
+export type LogLevel = keyof typeof SEVERITY;
+type Value = { stringValue: string } | { intValue: string } | { doubleValue: number } | { boolValue: boolean };
+const value = (v: unknown): Value =>
+  typeof v === 'boolean' ? { boolValue: v } : typeof v === 'number' ? (Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v }) : { stringValue: typeof v === 'string' ? v.slice(0, 2048) : JSON.stringify(v)?.slice(0, 2048) ?? '' };
+const attrs = (m: Props) => Object.entries(m).filter(([, v]) => v !== undefined && v !== null).slice(0, 128).map(([key, v]) => ({ key, value: value(v) }));
+const nanos = (ms: number) => `${Math.round(ms * 1000)}000`;
+
+export interface SpanOptions {
+  kind?: 1 | 2 | 3 | 4 | 5;
+  attributes?: Props;
+}
+interface Live {
+  trace: Trace;
+  name: string;
+  kind: number;
+  start: number;
+  attributes: Props;
+  error?: boolean;
+}
+
+/**
+ * A backend client: scopes per request or job on `AsyncLocalStorage`, identity from the browser's
+ * baggage and cookies, logs and spans over OTLP/JSON, and heartbeats.
+ */
+export class ServerClient extends Core {
+  readonly global: Scope = new Scope(this);
+  fetch: Fetch;
+  private spans = new Map<string, number>();
+
+  constructor(
+    options: unknown,
+    public als: Als<Scope> | undefined,
+    defaults: Integration[] = [],
+    lib = 'tasalio-node',
+  ) {
+    super(withEnv(options), lib, VERSION, false, SCHEMA, { flushAt: 100 });
+    this.fetch = (this.o.transport as Fetch | undefined) ?? (globalThis.fetch as Fetch);
+    const seed = isObj(this.o['initialScope']) ? this.o['initialScope'] : {};
+    this.global.user = validId(seed['userId']);
+    this.global.device = validId(seed['deviceId']);
+    if (isObj(seed['tags'])) this.global.setTags(seed['tags']);
+    const d = this.d;
+    if (!d) return;
+    installNoise(this);
+    const resource = JSON.stringify({
+      attributes: attrs({
+        'service.name': this.o.service || 'unknown_service',
+        'service.version': this.o.release || undefined,
+        'deployment.environment.name': this.o.environment,
+        'telemetry.sdk.name': lib,
+        'telemetry.sdk.language': 'nodejs',
+        'telemetry.sdk.version': VERSION,
+      }),
+    });
+    const scope = JSON.stringify({ name: lib, version: VERSION });
+    const otlp = (path: string, outer: string, inner: string, field: string, rejectedKey: string): Route => ({
+      path,
+      cats: [path === '/v1/logs' ? 'log' : 'span'],
+      max: 1000,
+      q: [],
+      otlp: {
+        wrap: (parts) => `{"${outer}":[{"resource":${resource},"${inner}":[{"scope":${scope},"${field}":[${parts}]}]}]}`,
+        decide: (r) => {
+          const s = r.status;
+          if (s >= 200 && s < 300) return { action: 'drop', wait: 0, code: 'ok' };
+          if (s === 0 || s === 429 || s === 502 || s === 503 || s === 504) return { action: 'retry', wait: 0, code: s ? `http_${s}` : 'network' };
+          if (s === 413) return { action: 'split', wait: 0, code: 'http_413' };
+          return { action: s === 401 || s === 403 ? 'shutdown' : 'drop', wait: 0, code: `http_${s}` };
+        },
+        rejected: (body) => {
+          const p = isObj(body) ? (body['partialSuccess'] ?? body['partial_success']) : undefined;
+          return isObj(p) ? Number(p[rejectedKey] ?? 0) || 0 : 0;
+        },
+      },
+    });
+    if (this.o.logs) d.routes.push(otlp('/v1/logs', 'resourceLogs', 'scopeLogs', 'logRecords', 'rejectedLogRecords'));
+    if (this.o.traces) d.routes.push(otlp('/v1/traces', 'resourceSpans', 'scopeSpans', 'spans', 'rejectedSpans'));
+    this.ready = remoteConfig(this, (url) => this.fetch(url, { headers: { 'X-Tasalio-Key': this.o.key } })).then(() => undefined);
+    this.start(defaults);
+  }
+
+  scope(): Scope {
+    return this.als?.getStore() ?? this.global;
+  }
+
+  actor(scope: Scope, call: Props = {}): Actor | null {
+    const out: Actor = {};
+    for (const [opt, key, own] of [['userId', 'user_id', scope.user], ['deviceId', 'device_id', scope.device], ['sessionId', 'session_id', scope.session]] as const) {
+      if (call[opt] === undefined || call[opt] === null) {
+        if (own) out[key] = own;
+        continue;
+      }
+      const id = validId(call[opt]);
+      if (!id) return null;
+      out[key] = id;
+    }
+    return out;
+  }
+
+  setUser(scope: Scope, user: unknown): void {
+    if (user === null || user === undefined) return void (scope.user = undefined);
+    const id = validId(isObj(user) ? user['id'] : user);
+    if (!id) return this.log.warn('setUser takes a user id; ignored');
+    scope.user = id;
+  }
+
+  send(path: string, body: string, compress: boolean): Promise<Reply> {
+    return (async () => {
+      const zipped = compress && body.length >= 1024 ? await gzip(body) : null;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Tasalio-Key': this.o.key };
+      if (zipped) headers['Content-Encoding'] = 'gzip';
+      return post(this.fetch, this.o.host + path, { body: zipped ?? body, headers }, this.o.requestTimeoutMs);
+    })();
+  }
+
+  /** Runs `fn` in `scope` (a copy of the current one by default): what it sets stays inside. */
+  withScope<T>(fn: (scope: Scope) => T, scope = this.scope().clone()): T {
+    return this.als ? this.als.run(scope, () => fn(scope)) : fn(scope);
+  }
+
+  /** A fresh scope for a request or job: the client's tags and context, nobody's identity. */
+  fresh(): Scope {
+    const s = this.global.clone();
+    s.user = s.device = s.session = undefined;
+    s.props = {};
+    s.crumbs = [];
+    s.trace = newTrace();
+    return s;
+  }
+
+  /** Identity and trace of an incoming request, applied to `scope`. */
+  adopt(scope: Scope, headers: (name: string) => unknown, request?: Props): Scope {
+    const r = fromHeaders(headers, (m) => this.log.warn(m, 'incoming id'));
+    scope.trace = r.trace;
+    scope.trace.sampled ??= rootSampled(r.trace, this.o.tracesSampleRate);
+    if (r.device) scope.device = r.device;
+    if (r.session) scope.session = r.session;
+    if (request) scope.request = request;
+    return scope;
+  }
+
+  /** Server logout: no user, device, session or properties; tags and context stay. */
+  reset(): void {
+    const s = this.scope();
+    s.user = s.device = s.session = undefined;
+    s.props = {};
+  }
+
+  log_(level: LogLevel, message: unknown, attributes?: unknown): void {
+    this.guard('logger', () => {
+      const d = this.d;
+      if (!d || !this.o.logs) return;
+      const scope = this.scope();
+      const a: Props = isObj(attributes) ? { ...attributes } : {};
+      const exception = a['exception'];
+      delete a['exception'];
+      if (exception instanceof Error && SEVERITY[level] >= 17) capture(this, exception, { mechanism: 'logger', handled: true, level: level === 'fatal' ? 'fatal' : 'error' });
+      if (exception instanceof Error) Object.assign(a, { 'exception.type': exception.name, 'exception.message': exception.message, 'exception.stacktrace': exception.stack?.slice(0, 16_384) });
+      const t = now();
+      const record: Props = {
+        timeUnixNano: nanos(t),
+        observedTimeUnixNano: nanos(t),
+        severityNumber: SEVERITY[level],
+        severityText: level,
+        body: { stringValue: str(message).slice(0, 32_768) },
+        attributes: attrs({ ...this.clean(a, 120), ...this.ids(scope) }),
+        traceId: scope.trace.t,
+        spanId: scope.trace.s,
+      };
+      this.submit('log', record, this.o['beforeSendLog']);
+    });
+  }
+
+  private ids(scope: Scope): Props {
+    return { 'user.id': scope.user, 'device.id': scope.device, 'tasalio.device_id': scope.device, 'session.id': scope.session };
+  }
+
+  /** Runs `fn` inside a span that is a child of the current one; returns what `fn` returns. */
+  startSpan<T>(name: string, fn: () => T, options: SpanOptions = {}): T {
+    const parent = this.scope();
+    const child = parent.clone();
+    child.trace = { t: parent.trace.t, s: hex(8), p: parent.trace.s, sampled: parent.trace.sampled ?? rootSampled(parent.trace, this.o.tracesSampleRate) };
+    const live: Live = { trace: child.trace, name: str(name), kind: options.kind ?? 1, start: now(), attributes: isObj(options.attributes) ? options.attributes : {} };
+    const end = (error?: unknown) => {
+      live.error = error !== undefined;
+      this.endSpan(live);
+    };
+    let out: T;
+    try {
+      out = this.withScope(fn as (s: Scope) => T, child);
+    } catch (e) {
+      end(e);
+      throw e;
+    }
+    if (out instanceof Promise) return out.then((v) => (end(), v), (e) => (end(e), Promise.reject(e))) as T;
+    end();
+    return out;
+  }
+
+  endSpan(span: Live): void {
+    this.guard('span', () => {
+      const d = this.d;
+      if (!d || !this.o.traces || span.trace.sampled === false) return;
+      const n = (this.spans.get(span.trace.t) ?? 0) + 1;
+      this.spans.set(span.trace.t, n);
+      if (this.spans.size > 10_000) this.spans.delete(this.spans.keys().next().value!);
+      if (n > 1000) return d.count('queue_overflow', 'span');
+      const rate = this.o.tracesSampleRate;
+      const record: Props = {
+        traceId: span.trace.t,
+        spanId: span.trace.s,
+        ...(span.trace.p ? { parentSpanId: span.trace.p } : {}),
+        ...(rate < 1 && rate > 0 ? { traceState: `ot=th:${Math.round((1 - rate) * 2 ** 56).toString(16).padStart(14, '0')}` } : {}),
+        name: span.name,
+        kind: span.kind,
+        startTimeUnixNano: nanos(span.start),
+        endTimeUnixNano: nanos(Math.max(span.start, now())),
+        attributes: attrs({ ...this.clean(span.attributes, 120), ...this.ids(this.scope()) }),
+        status: { code: span.error ? 2 : 0 },
+      };
+      this.submit('span', record, this.o['beforeSendSpan']);
+    });
+  }
+
+  /**
+   * Runs one incoming request in its own scope, with a SERVER span named by its route. `finish`
+   * reports the status once the response is done; a 5xx marks the span as an error.
+   */
+  request<T>(req: { method: string; url: string; headers: (name: string) => unknown }, fn: (finish: (status: number, route?: string) => void) => T): T {
+    const scope = this.adopt(this.fresh(), req.headers, { method: req.method, url: req.url.split(/[?#]/)[0] });
+    const path = (() => {
+      try {
+        return new URL(req.url, 'http://x').pathname;
+      } catch {
+        return '/';
+      }
+    })();
+    const live: Live = { trace: scope.trace, name: '', kind: 2, start: now(), attributes: {} };
+    let done = false;
+    const finish = (status: number, route?: string) => {
+      if (done) return;
+      done = true;
+      const r = route ?? scope.route;
+      live.name = `${req.method} ${r ?? path}`;
+      live.error = status >= 500;
+      live.attributes = { 'http.request.method': req.method, 'url.path': path, 'http.route': r, 'http.response.status_code': status };
+      this.als ? this.als.run(scope, () => this.endSpan(live)) : this.endSpan(live);
+    };
+    return this.withScope(() => fn(finish), scope);
+  }
+
+  /** `traceparent` and `baggage` for an outgoing request, or nothing when `url` is not a target. */
+  outgoing(url: string): { headers?: Record<string, string>; done: (status: number) => void } {
+    const scope = this.scope();
+    const targeted = propagates(url, this.targets);
+    const span: Live = { trace: { t: scope.trace.t, s: hex(8), p: scope.trace.s, sampled: scope.trace.sampled }, name: '', kind: 3, start: now(), attributes: {} };
+    let host = '';
+    try {
+      host = new URL(url).host;
+    } catch {
+      // a relative or unreadable url gets no span attribute
+    }
+    return {
+      headers: targeted ? { traceparent: traceparent(span.trace), baggage: baggage('', { device_id: scope.device, session_id: scope.session }) } : undefined,
+      done: (status) => {
+        if (url.startsWith(this.o.host)) return;
+        span.name = `${host || 'request'}`;
+        span.error = status === 0 || status >= 500;
+        span.attributes = { 'server.address': host, 'url.full': url.split(/[?#]/)[0], 'http.response.status_code': status || undefined };
+        this.endSpan(span);
+      },
+    };
+  }
+
+  /** Pings a heartbeat (api.md section 18.2). Never throws and never waits past `requestTimeoutMs`. */
+  checkIn(token: string, status: 'start' | 'ok' | 'fail' | number = 'ok', options: { runId?: string; body?: string } = {}): Promise<boolean> {
+    return this.guard('checkIn', async () => {
+      if (!this.o.enabled || typeof token !== 'string' || !token) return false;
+      const signal = status === 'ok' ? '' : `/${typeof status === 'number' ? Math.max(0, Math.min(255, Math.trunc(status))) : status}`;
+      const url = `${this.o.host}/v1/check-ins/${encodeURIComponent(token)}${signal}${options.runId ? `?rid=${encodeURIComponent(options.runId)}` : ''}`;
+      const reply = await post(this.fetch, url, { body: options.body?.slice(0, 10_000) ?? '', headers: { 'Content-Type': 'text/plain' } }, this.o.requestTimeoutMs);
+      if (reply.status >= 200 && reply.status < 300) return true;
+      this.log.warn(`heartbeat ping for ${token.slice(0, 6)}… answered ${reply.status || 'nothing'}`, 'checkIn');
+      return false;
+    }) ?? Promise.resolve(false);
+  }
+
+  /** `start`, then `ok` or `fail` with the error's message; returns what `fn` returns and throws what it throws. */
+  async withHeartbeat<T>(token: string, fn: () => T | Promise<T>): Promise<T> {
+    const runId = hex(8);
+    await this.checkIn(token, 'start', { runId });
+    try {
+      const out = await fn();
+      await this.checkIn(token, 'ok', { runId });
+      return out;
+    } catch (error) {
+      await this.checkIn(token, 'fail', { runId, body: error instanceof Error ? `${error.name}: ${error.message}\n${error.stack ?? ''}` : str(error) });
+      throw error;
+    }
+  }
+}
+
+/** The SDK's functions over the current client, the same in every server runtime. */
+export function api(get: () => ServerClient | undefined) {
+  const call = <T>(fn: (c: ServerClient) => T, fallback: T): T => {
+    const c = get();
+    return c ? fn(c) : fallback;
+  };
+  const scope = () => get()?.scope();
+  return {
+    track: (name: string, properties?: Record<string, unknown>, options?: { userId?: string; deviceId?: string; sessionId?: string; timestamp?: Date | number }) => call((c) => coreTrack(c, name, properties, options), undefined),
+    identify: (userId: string | number, set?: Record<string, unknown> | null, setOnce?: Record<string, unknown> | null, options?: { deviceId?: string }) => call((c) => coreIdentify(c, userId, set, setOnce, options), undefined),
+    setTraits: (userId: string, set?: Record<string, unknown> | null, setOnce?: Record<string, unknown> | null) => call((c) => c.guard('setTraits', () => traits(c, validId(userId), { $set: set, $set_once: setOnce })), undefined),
+    unsetTraits: (userId: string, keys: string[]) => call((c) => c.guard('unsetTraits', () => traits(c, validId(userId), { $unset: keys })), undefined),
+    captureException: (error: unknown, hint?: Hint) => call((c) => capture(c, error, hint), ''),
+    captureMessage: (message: string, level?: 'fatal' | 'error' | 'warning' | 'info' | Hint, hint?: Hint) => call((c) => coreMessage(c, message, level, hint), ''),
+    setUser: (user: string | number | { id: string | number } | null) => scope()?.setUser(user),
+    setTag: (key: string, value: string | number | boolean) => scope()?.setTag(key, value),
+    setTags: (tags: Record<string, string | number | boolean>) => scope()?.setTags(tags),
+    setContext: (name: string | Record<string, unknown>, context?: Record<string, unknown> | null) => scope()?.setContext(name, context),
+    register: (properties: Record<string, unknown>) => scope()?.register(properties),
+    registerOnce: (properties: Record<string, unknown>) => scope()?.registerOnce(properties),
+    unregister: (key: string) => scope()?.unregister(key),
+    addBreadcrumb: (crumb: { category?: string; message?: string; level?: string; data?: Record<string, unknown> }) => scope()?.addBreadcrumb(crumb),
+    reset: () => call((c) => c.reset(), undefined),
+    /** Wraps a fetch-style handler: see the README for Workers, Deno, Bun and Vercel Edge. */
+    withTasalio: <H extends Handler>(handler: H): H => wrapFetch(() => get(), handler),
+    /** Runs `fn` with a copy of the current scope; returns what `fn` returns, its exception goes through. */
+    withScope: <T>(fn: (scope: Scope) => T): T => {
+      const c = get();
+      return c ? c.withScope(fn) : fn(new Scope(undefined as never));
+    },
+    /** Runs `fn` in a fresh scope for a new request or job. */
+    enterScope: <T>(fn: (scope: Scope) => T): T => {
+      const c = get();
+      return c ? c.withScope(fn, c.fresh()) : fn(new Scope(undefined as never));
+    },
+    /** Applies an incoming request's trace, device and session to the current scope. */
+    scopeFromRequest: (req: { headers?: Record<string, string | string[] | undefined> | Headers }) =>
+      call((c) => {
+        const h = req?.headers;
+        const get = (n: string) => (h instanceof Headers ? h.get(n) : isObj(h) ? (h[n] ?? h[n.toLowerCase()]) : undefined);
+        return c.adopt(c.scope(), get);
+      }, undefined),
+    startSpan: <T>(name: string, fn: () => T, options?: SpanOptions): T => {
+      const c = get();
+      return c ? c.startSpan(name, fn, options) : fn();
+    },
+    logger: Object.fromEntries((Object.keys(SEVERITY) as LogLevel[]).map((l) => [l, (message: string, attributes?: Record<string, unknown>) => call((c) => c.log_(l, message, attributes), undefined)])) as Record<LogLevel, (message: string, attributes?: Record<string, unknown>) => void>,
+    checkIn: (token: string, status?: 'start' | 'ok' | 'fail' | number, options?: { runId?: string }) => call((c) => c.checkIn(token, status, options), Promise.resolve(false)),
+    withHeartbeat: <T>(token: string, fn: () => T | Promise<T>): Promise<T> => {
+      const c = get();
+      return c ? c.withHeartbeat(token, fn) : Promise.resolve(fn());
+    },
+    flush: (timeoutMs?: number) => call((c) => c.flush(timeoutMs), Promise.resolve(true)),
+    close: (timeoutMs?: number) => call((c) => c.close(timeoutMs), Promise.resolve(true)),
+    getClient: get,
+  };
+}
+
+type Handler = (request: Request, ...rest: any[]) => Response | Promise<Response>;
+type WaitUntil = { waitUntil?(p: Promise<unknown>): void };
+
+/**
+ * Wraps a fetch-style handler (Workers, Deno, Bun, Vercel Edge, Supabase Edge Functions, TanStack Start):
+ * each request runs in its own scope with a SERVER span, its error is reported, and what it queued is
+ * flushed through the platform's `waitUntil` when it has one.
+ */
+export function wrapFetch<H extends Handler>(client: (rest: unknown[]) => ServerClient | undefined, handler: H): H {
+  return (async (request: Request, ...rest: unknown[]) => {
+    const c = client(rest);
+    if (!c?.d) return handler(request, ...rest);
+    return c.request({ method: request.method, url: request.url, headers: (n) => request.headers.get(n) }, async (finish) => {
+      try {
+        const res = await handler(request, ...rest);
+        finish(res.status);
+        return res;
+      } catch (error) {
+        capture(c, error, { handled: false, mechanism: 'fetch_handler' });
+        finish(500);
+        throw error;
+      } finally {
+        const flush = within(c.flush(), 2000, false);
+        const ctx = rest.find((r): r is WaitUntil => isObj(r) && typeof r['waitUntil'] === 'function');
+        const edge = (globalThis as { EdgeRuntime?: WaitUntil }).EdgeRuntime;
+        if (ctx) ctx.waitUntil!(flush);
+        else if (typeof edge?.waitUntil === 'function') edge.waitUntil(flush);
+      }
+    });
+  }) as H;
+}
+export type { Scope, Category };
