@@ -35,7 +35,14 @@ export interface Als<T> {
 const SCHEMA = { initialScope: 'o', captureConsole: 'b', processHandlers: 'b', spool: 's', contextLines: 'n' } as const;
 type Env = (name: string) => string | undefined;
 const env: Env = (name) => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[name] || undefined;
-const RELEASE_VARS = ['TASALIO_RELEASE', 'VERCEL_GIT_COMMIT_SHA', 'RENDER_GIT_COMMIT', 'RAILWAY_GIT_COMMIT_SHA', 'HEROKU_SLUG_COMMIT', 'CF_PAGES_COMMIT_SHA', 'SOURCE_VERSION', 'GITHUB_SHA'];
+/** Spec section 23, in its order. The pull request head needs the event file, which edge cannot read, so GITHUB_SHA stands for it. */
+const RELEASE_VARS = [
+  'TASALIO_RELEASE', 'VERCEL_GIT_COMMIT_SHA', 'CF_PAGES_COMMIT_SHA', 'RENDER_GIT_COMMIT', 'RAILWAY_GIT_COMMIT_SHA', 'HEROKU_SLUG_COMMIT', 'HEROKU_BUILD_COMMIT', 'SOURCE_VERSION',
+  'GITHUB_SHA', 'CI_MERGE_REQUEST_SOURCE_BRANCH_SHA', 'CI_COMMIT_SHA', 'BITBUCKET_COMMIT', 'CIRCLE_SHA1', 'BUILD_SOURCEVERSION', 'CODEBUILD_RESOLVED_SOURCE_VERSION', 'AWS_COMMIT_ID',
+  'BUILDKITE_COMMIT', 'DRONE_COMMIT_SHA', 'SEMAPHORE_GIT_SHA', 'CIRRUS_CHANGE_IN_REPO', 'CM_COMMIT', 'GIT_CLONE_COMMIT_HASH', 'TRAVIS_PULL_REQUEST_SHA', 'COMMIT_REF', 'GIT_COMMIT', 'BUILD_VCS_NUMBER',
+];
+/** The first set value that is not its own variable's name (an unexpanded template). */
+const releaseFrom = (env: Env): string | undefined => RELEASE_VARS.map((name) => (env(name)?.trim() === name ? undefined : env(name)?.trim())).find(Boolean);
 
 /** Options from the code, with `TASALIO_*` variables filling what it left unset (spec section 1). */
 export function withEnv(input: unknown, env: Env): Props {
@@ -43,7 +50,7 @@ export function withEnv(input: unknown, env: Env): Props {
   const fill = (k: string, v: unknown) => o[k] === undefined && v !== undefined && (o[k] = v);
   fill('key', env('TASALIO_KEY'));
   fill('host', env('TASALIO_HOST'));
-  fill('release', RELEASE_VARS.map(env).find(Boolean));
+  fill('release', releaseFrom(env));
   fill('environment', env('TASALIO_ENVIRONMENT') ?? env('VERCEL_ENV'));
   fill('service', env('TASALIO_SERVICE'));
   const flag = (v: string | undefined) => (v === undefined ? undefined : !/^(0|false|off|no)$/i.test(v));
