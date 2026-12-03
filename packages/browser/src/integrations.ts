@@ -5,7 +5,7 @@ import { newTrace } from '@tasalio/core/scope';
 import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { cut, hex, isObj, now, str, uuid, type Props } from '@tasalio/core/util';
 import type { BrowserClient } from './client';
-import { onNavigate, onRequest } from './patch';
+import { onNavigate, onRequest } from '@tasalio/core/patch';
 
 const integration = (name: string, setup: (c: BrowserClient) => void | (() => void)): Integration => ({ name, setup: setup as Integration['setup'] });
 
