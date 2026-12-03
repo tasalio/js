@@ -271,7 +271,7 @@ it('context lines come from source files only, never a .env or minified file a s
   sdk.captureException(error);
   await sdk.flush();
   const frames = (sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { exceptions: { stack: { file: string; context_line?: string }[] }[] }[])[0]!.exceptions[0]!.stack;
-  expect(frames.map((f) => [f.file.split('/').pop(), f.context_line])).toEqual([
+  expect(frames.map((f) => [f.file.split(/[\\/]/).pop(), f.context_line])).toEqual([
     ['ok.js', 'line two'],
     ['a.min.js', undefined],
     ['.env', undefined],
