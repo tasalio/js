@@ -1,4 +1,10 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+
+vi.mock('react-native', () => ({
+  AppState: { addEventListener: () => ({ remove: () => undefined }) },
+  Dimensions: { get: () => ({ width: 390, height: 844 }) },
+  Platform: { OS: 'ios', Version: '18.0', constants: {}, isPad: false },
+}));
 import * as sdk from '../src/client';
 import { Ingest } from '../../../test/runner';
 
@@ -215,5 +221,35 @@ it('a failing ingest never reaches the app: down, slow, 500, 429, 413, garbage',
     expect(unhandled).toEqual([]);
   } finally {
     process.off('unhandledRejection', catcher);
+  }
+});
+
+it('Hermes frames match the registry by bundle file', async () => {
+  const g = globalThis as { _tasalioDebugIds?: Record<string, string> };
+  g._tasalioDebugIds = {
+    'Error\n    at global (address at index.android.bundle:1:1)': 'android-id',
+    'Error\n    at global (address at other.bundle:1:1)': 'other-id',
+  };
+  const ingest = new Ingest();
+  const c = sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport }, storage, { $os: 'Android' }, []);
+  await c.loaded;
+  sdk.captureException(Object.assign(new Error('x'), { stack: 'Error: x\n    at f (address at index.android.bundle:1:345)' }));
+  await sdk.flush();
+  delete g._tasalioDebugIds;
+  const frame = (ingest.wire[0]!.value as { exceptions: { stack: Record<string, unknown>[] }[] }).exceptions[0]!.stack[0];
+  expect(frame).toMatchObject({ file: 'app:///index.android.bundle', col: 345, debug_id: 'android-id' });
+});
+
+it('the release is <version>+<build>, as the CLI uploads, and an EAS Update keeps it', async () => {
+  const g = globalThis as { expo?: unknown };
+  g.expo = { modules: { ExpoApplication: { nativeApplicationVersion: '1.4.0', nativeBuildVersion: '57' }, ExpoUpdates: { isEmbeddedLaunch: false, updateId: 'ABC-123' } } };
+  try {
+    const { init } = await import('../src/index');
+    const c = init({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: new Ingest().transport, persistence: 'memory' });
+    await c.loaded;
+    expect(c.o.release).toBe('1.4.0+57');
+    expect((c as unknown as { info: Record<string, unknown> }).info['$update_id']).toBe('abc-123');
+  } finally {
+    delete g.expo;
   }
 });

@@ -1,7 +1,7 @@
 import { identify as coreIdentify, track as coreTrack, traits } from '@tasalio/core/client';
 import { remoteConfig } from '@tasalio/core/config';
 import { DEVICE_DEFAULTS, DeviceClient, setConsent, type DeviceOptions, type Saved, type Store } from '@tasalio/core/device';
-import { capture, captureMessage as coreMessage, installNoise, type Exception, type Hint } from '@tasalio/core/errors';
+import { capture, captureMessage as coreMessage, debugIds, installNoise, type Exception, type Hint } from '@tasalio/core/errors';
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import type { Breadcrumb, EventName, EventProps, Integration } from '@tasalio/core/options';
 import { onRequest } from '@tasalio/core/patch';
@@ -84,18 +84,17 @@ export class MobileClient extends DeviceClient {
   /**
    * One name per bundle whatever path it ran from (an EAS Update's is hashed), so maps match by release and
    * path: `app:///main.jsbundle` or `app:///index.android.bundle`; Hermes' own code is not the app's. A
-   * single bundle has a single debug id, which every bundle frame gets.
+   * frame matched to a registered id by its file keeps it; otherwise a single registered id is the bundle's.
    */
   frames(list: Exception[]): void {
     const bundle = `app:///${this.info['$os'] === 'iOS' ? 'main.jsbundle' : 'index.android.bundle'}`;
-    const g = globalThis as Props;
-    const ids = new Set(Object.values({ ...(g['_sentryDebugIds'] as Props), ...(g['_tasalioDebugIds'] as Props) }).filter((v) => typeof v === 'string'));
+    const ids = new Set(Object.values(debugIds()).filter((v) => typeof v === 'string'));
     const only = ids.size === 1 ? String([...ids][0]).slice(0, 64) : undefined;
     for (const e of list)
       for (const f of e.stack) {
         if (/^https?:/.test(f.file)) f.file = f.file.replace(/[?#].*/, '');
         else if (/InternalBytecode/.test(f.file)) (f.file = 'app:///node_modules/hermes/InternalBytecode.js'), (f.in_app = false);
-        else (f.file = bundle), only && (f.debug_id = only);
+        else (f.file = bundle), only && !f.debug_id && (f.debug_id = only);
       }
   }
 
