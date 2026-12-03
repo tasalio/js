@@ -25,5 +25,6 @@ export const onRequest: MiddlewareHandler = (context, next) => {
       throw error;
     }
   };
-  return client.als?.getStore() || !client.d ? run() : withTasalio((_req: Request) => run())(context.request);
+  const cf = (context.locals as { runtime?: { env?: unknown; ctx?: unknown } } | undefined)?.runtime;
+  return client.als?.getStore() || !client.d ? run() : withTasalio((_req: Request, ..._rest: unknown[]) => run())(context.request, cf?.env ?? {}, cf?.ctx);
 };

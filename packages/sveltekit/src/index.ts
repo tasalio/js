@@ -5,7 +5,7 @@ export type { ErrorInput };
 
 export * from '@tasalio/node';
 
-type Event = { request: Request; route: { id: string | null } };
+type Event = { request: Request; route: { id: string | null }; platform?: { env?: unknown; ctx?: unknown; context?: unknown } };
 type Resolve<E> = (event: E, opts?: { transformPageChunk?: (input: { html: string; done: boolean }) => string | undefined }) => Promise<Response>;
 
 /** The route id rides in the page, so the first page view carries `$route` before the router starts. */
@@ -19,7 +19,8 @@ const handle = <E extends Event>({ event, resolve }: { event: E; resolve: Resolv
     return resolve(event, id ? { transformPageChunk: meta(id) } : undefined);
   };
   const c = getClient();
-  return !c || c.als?.getStore() ? run() : withTasalio((_request: Request) => run())(event.request);
+  const p = event.platform;
+  return !c || c.als?.getStore() ? run() : withTasalio((_request: Request, ..._rest: unknown[]) => run())(event.request, p?.env ?? {}, p?.ctx ?? p?.context);
 };
 
 const handleError = (input: ErrorInput): void => {
