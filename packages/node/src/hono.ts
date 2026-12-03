@@ -18,7 +18,7 @@ export function tasalio() {
       await next();
       const scope = getClient()?.scope();
       if (scope && c.req.routePath) scope.route = c.req.routePath;
-      if (c.error) captureException(c.error, { handled: false, mechanism: 'hono' });
+      if (c.error) captureException(c.error, { handled: false, mechanism: 'framework' });
       return c.res;
     };
     if (inRequest || !client) return void (await run());

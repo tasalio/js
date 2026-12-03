@@ -5,7 +5,7 @@ import { capture, captureMessage as coreMessage, installNoise, type Hint } from 
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import type { CommonOptions, Integration } from '@tasalio/core/options';
 import { newTrace, Scope, type Trace } from '@tasalio/core/scope';
-import { baggage, fromHeaders, propagates, rootSampled, traceparent } from '@tasalio/core/trace';
+import { baggage, fromHeaders, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { validId } from '@tasalio/core/traits';
 import { hex, isObj, now, str, within, type Props } from '@tasalio/core/util';
 import { VERSION } from './version';
@@ -188,7 +188,7 @@ export class ServerClient extends Core {
   adopt(scope: Scope, headers: (name: string) => unknown, request?: Props): Scope {
     const r = fromHeaders(headers, (m) => this.log.warn(m, 'incoming id'));
     scope.trace = r.trace;
-    scope.trace.sampled ??= rootSampled(r.trace, this.o.tracesSampleRate);
+    sample(scope.trace, this.o.tracesSampleRate);
     if (r.device) scope.device = r.device;
     if (r.session) scope.session = r.session;
     if (request) scope.request = request;
@@ -235,7 +235,7 @@ export class ServerClient extends Core {
   startSpan<T>(name: string, fn: () => T, options: SpanOptions = {}): T {
     const parent = this.scope();
     const child = parent.clone();
-    child.trace = { t: parent.trace.t, s: hex(8), p: parent.trace.s, sampled: parent.trace.sampled ?? rootSampled(parent.trace, this.o.tracesSampleRate) };
+    child.trace = { ...sample(parent.trace, this.o.tracesSampleRate), s: hex(8), p: parent.trace.s };
     const live: Live = { trace: child.trace, name: str(name), kind: options.kind ?? 1, start: now(), attributes: isObj(options.attributes) ? options.attributes : {} };
     const end = (error?: unknown) => {
       live.error = error !== undefined;
@@ -261,12 +261,11 @@ export class ServerClient extends Core {
       this.spans.set(span.trace.t, n);
       if (this.spans.size > 10_000) this.spans.delete(this.spans.keys().next().value!);
       if (n > 1000) return d.count('queue_overflow', 'span');
-      const rate = this.o.tracesSampleRate;
       const record: Props = {
         traceId: span.trace.t,
         spanId: span.trace.s,
         ...(span.trace.p ? { parentSpanId: span.trace.p } : {}),
-        ...(rate < 1 && rate > 0 ? { traceState: `ot=th:${Math.round((1 - rate) * 2 ** 56).toString(16).padStart(14, '0')}` } : {}),
+        ...(span.trace.ts ? { traceState: span.trace.ts } : {}),
         name: span.name,
         kind: span.kind,
         startTimeUnixNano: nanos(span.start),
@@ -309,7 +308,7 @@ export class ServerClient extends Core {
   outgoing(url: string): { headers?: Record<string, string>; done: (status: number) => void } {
     const scope = this.scope();
     const targeted = propagates(url, this.targets);
-    const span: Live = { trace: { t: scope.trace.t, s: hex(8), p: scope.trace.s, sampled: scope.trace.sampled }, name: '', kind: 3, start: now(), attributes: {} };
+    const span: Live = { trace: { ...scope.trace, s: hex(8), p: scope.trace.s }, name: '', kind: 3, start: now(), attributes: {} };
     let host = '';
     try {
       host = new URL(url).host;
@@ -317,7 +316,7 @@ export class ServerClient extends Core {
       // a relative or unreadable url gets no span attribute
     }
     return {
-      headers: targeted ? { traceparent: traceparent(span.trace), baggage: baggage('', { device_id: scope.device, session_id: scope.session }) } : undefined,
+      headers: targeted ? { traceparent: traceparent(span.trace), baggage: baggage('', { device_id: scope.device, session_id: scope.session }), ...(span.trace.ts ? { tracestate: span.trace.ts } : {}) } : undefined,
       done: (status) => {
         if (url.startsWith(this.o.host)) return;
         span.name = `${host || 'request'}`;
@@ -432,7 +431,7 @@ export function wrapFetch<H extends Handler>(client: (rest: unknown[]) => Server
         finish(res.status);
         return res;
       } catch (error) {
-        capture(c, error, { handled: false, mechanism: 'fetch_handler' });
+        capture(c, error, { handled: false, mechanism: 'framework' });
         finish(500);
         throw error;
       } finally {

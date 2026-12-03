@@ -93,12 +93,12 @@ export const processIntegration = (): Integration => ({
     const others = (event: string) => process.listeners(event as 'exit').some((l) => !ours.has(l));
     const fatal = (error: unknown, mechanism: string) => {
       capture(c, error, { handled: false, mechanism, level: 'fatal' });
-      if (others(mechanism === 'onuncaughtexception' ? 'uncaughtException' : 'unhandledRejection')) return;
+      if (others(mechanism)) return;
       console.error(error);
       void within(c.close(), c.o.shutdownTimeoutMs, false).then(() => process.exit(1));
     };
-    const onException = (e: unknown) => fatal(e, 'onuncaughtexception');
-    const onRejection = (e: unknown) => fatal(e, 'onunhandledrejection');
+    const onException = (e: unknown) => fatal(e, 'uncaughtException');
+    const onRejection = (e: unknown) => fatal(e, 'unhandledRejection');
     const onExit = () => void c.close();
     ours.add(onException).add(onRejection);
     process.on('uncaughtException', onException);
@@ -243,7 +243,7 @@ export function wrapHandler<E, C, R>(handler: (event: E, context: C) => R | Prom
       try {
         return await handler(event, context);
       } catch (error) {
-        captureException(error, { handled: false, mechanism: 'aws_lambda' });
+        captureException(error, { handled: false, mechanism: 'framework' });
         throw error;
       } finally {
         await within(flush(), 2000, false);

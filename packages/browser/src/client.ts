@@ -5,7 +5,7 @@ import { gzip, post, type Fetch } from '@tasalio/core/http';
 import { MAX_AGE_MS } from '@tasalio/core/limits';
 import type { CommonOptions, Integration } from '@tasalio/core/options';
 import { newTrace, Scope } from '@tasalio/core/scope';
-import { rootSampled } from '@tasalio/core/trace';
+import { sample } from '@tasalio/core/trace';
 import { validId } from '@tasalio/core/traits';
 import { isObj, now, timer, uuid, type Props } from '@tasalio/core/util';
 import { peek, stores, type Persistence, type Store } from './storage';
@@ -71,9 +71,10 @@ export class BrowserClient extends Core {
     }
     this.fetch = (this.o.transport as Fetch | undefined) ?? window.fetch.bind(window);
     const dnt = this.o['respectDoNotTrack'] && ((navigator as { globalPrivacyControl?: boolean }).globalPrivacyControl || navigator.doNotTrack === '1');
-    this.consent = dnt ? 'denied' : peek('tsl_consent') === '1' ? 'granted' : (this.o['consent'] as Consent);
+    const stored = peek('tsl_consent');
+    this.consent = dnt || stored === '0' ? 'denied' : stored === '1' ? 'granted' : (this.o['consent'] as Consent);
     if (!['granted', 'pending', 'denied'].includes(this.consent)) this.consent = 'granted';
-    this.page.trace = newTrace(rootSampled(newTrace(), this.o.tracesSampleRate));
+    this.page.trace = sample(newTrace(), this.o.tracesSampleRate);
     this.open();
     const hide = () => document.visibilityState === 'hidden' && this.hide();
     addEventListener('visibilitychange', hide);
@@ -174,21 +175,16 @@ export class BrowserClient extends Core {
     if (scope === this.page) this.s?.data.set('tsl_props', JSON.stringify(this.page.props));
   }
 
+  /** The decision itself is the one thing stored while consent is withheld (spec section 17). */
   setConsent(consent: Consent): void {
     this.consent = consent;
-    if (consent === 'granted') {
-      this.open();
-      if (this.identified) this.s?.ids.set('tsl_consent', '1');
-    } else {
-      this.s?.ids.del('tsl_consent');
-      this.s?.ids.del('tsl_did');
-      this.s?.ids.del('tsl_ses');
-      this.s?.data.del('tsl_uid');
-      this.s?.data.del('tsl_props');
-      this.s?.data.del(`tsl_q_${this.tab}`);
-      this.s = undefined;
-      this.user = undefined;
+    if (consent === 'granted') this.open();
+    else {
+      const s = this.s;
+      if (s) for (const k of ['tsl_did', 'tsl_ses', 'tsl_uid', 'tsl_props', `tsl_q_${this.tab}`]) s.ids.del(k), s.data.del(k);
+      this.s = this.user = undefined;
     }
+    if (this.o['cookielessMode'] !== 'always') (this.s ?? stores(this.o['persistence'] as Persistence, this.o['crossSubdomainCookie'] as boolean)).ids.set('tsl_consent', consent === 'granted' ? '1' : '0');
     this.emit('consent', consent);
   }
 
@@ -242,7 +238,6 @@ export class BrowserClient extends Core {
       for (const r of d.routes) {
         if (r.otlp) continue;
         const entries = r.q.filter((e) => !d.inflight.has(e)).slice(0, r.max);
-        if (!entries.length && r.path !== '/v1/batch') continue;
         const { body, taken } = d.body(r, entries);
         if (!entries.length && !taken) continue;
         const url = `${this.o.host}${r.path}?_k=${encodeURIComponent(this.o.key)}`;

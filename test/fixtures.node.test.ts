@@ -16,7 +16,7 @@ describe('node fixtures', () => {
   for (const s of scenarios(['common', 'server', 'otlp', 'heartbeats', 'config'])) {
     const test = skip[s.name] ? it.skip : it;
     test(s.name, async () => {
-      const ingest = new Ingest(s.respond, { body: s.config, status: s.configStatus });
+      const ingest = new Ingest(s.respond, { body: s.config, status: s.configStatus, lib: 'tasalio-node' });
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         ingest.hostRequests.push({ url: String(input instanceof Request ? input.url : input), headers: new Headers(init?.headers) });
         return new Response('ok');

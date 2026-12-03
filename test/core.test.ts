@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { decide, held, retryAfter } from '../packages/core/src/decide';
 import { parseStack } from '../packages/core/src/errors';
 import * as L from '../packages/core/src/limits';
+import { newTrace } from '../packages/core/src/scope';
+import { sample } from '../packages/core/src/trace';
 import { parseTraits } from '../packages/core/src/traits';
 import { fnv } from '../packages/core/src/util';
 import blocked from '../spec/contracts/blocked-ids.json';
@@ -58,6 +60,13 @@ describe('traits.json', () => {
 
 describe('sampling.json', () => {
   for (const c of sampling.cases) it(c.unit, () => expect(fnv(c.unit)).toBeCloseTo(c.hash, 12));
+});
+
+describe('tracestate threshold', () => {
+  it('is OpenTelemetry\'s rejection threshold without trailing zeros', () => {
+    const ts = (rate: number) => sample(newTrace(), rate).ts;
+    expect([ts(0.5), ts(0.25), ts(0.1)?.slice(0, 12), ts(1)]).toEqual(['ot=th:8', 'ot=th:c', 'ot=th:e66666', undefined]);
+  });
 });
 
 describe('contracts', () => {

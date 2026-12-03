@@ -9,7 +9,7 @@ export const tasalio = {
   install(app: App, options: { router?: { afterEach(fn: (to: { matched: { path: string }[] }) => void): void } } = {}) {
     const previous = app.config.errorHandler;
     app.config.errorHandler = (error, instance, info) => {
-      captureException(error, { handled: false, mechanism: 'vue', context: { vue: { info, component: instance?.$options?.name } } });
+      captureException(error, { handled: false, mechanism: 'framework', context: { vue: { info, component: instance?.$options?.name } } });
       if (previous) previous(error, instance, info);
       else console.error(error);
     };

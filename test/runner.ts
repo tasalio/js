@@ -70,9 +70,11 @@ export class Ingest {
   hostRequests: { url: string; headers: Headers }[] = [];
   constructor(
     private respond: NonNullable<Scenario['respond']> = [],
-    private config: { body?: Props; status?: number } = {},
+    private config: { body?: Props; status?: number; lib?: string } = {},
   ) {
     this.respond = respond.slice();
+    const min = config.body?.['min_sdk_version'] as Props | undefined;
+    if (min && '$lib' in min) this.config.body = { ...config.body, min_sdk_version: { [config.lib ?? '']: min['$lib'] } };
   }
 
   transport = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
@@ -155,7 +157,7 @@ export function matches(want: unknown, have: unknown, memory: Map<string, unknow
 }
 
 /** Asserts a scenario's `expect` against what the ingest received. */
-export function check(ex: Props, ingest: Ingest, extra: { logged: string[]; storage?: () => { empty: boolean; cookies: Record<string, string> } }): void {
+export function check(ex: Props, ingest: Ingest, extra: { logged: string[]; storage?: () => { empty: boolean; cookies: Record<string, string>; local: Record<string, string>; session: Record<string, string> } }): void {
   const memory = new Map<string, unknown>();
   const find = (entry: Props) =>
     ingest.wire.find((w) => {
@@ -193,6 +195,11 @@ export function check(ex: Props, ingest: Ingest, extra: { logged: string[]; stor
     for (const [k, v] of Object.entries((h['headers'] as Props) ?? {})) expect(matches(v, got!.headers.get(k), memory), `header ${k} on ${h['url']}: ${got!.headers.get(k)}`).toBe(true);
   }
   if (ex['storage'] === 'empty') expect(extra.storage!(), 'storage empty').toEqual({ empty: true, cookies: {}, local: {}, session: {} });
+  if (Array.isArray(ex['storage'])) {
+    const s = extra.storage!();
+    const keys = [...Object.keys(s.cookies), ...Object.keys(s.local), ...Object.keys(s.session)];
+    expect(keys.filter((k) => !(ex['storage'] as string[]).includes(k)), 'storage holds only the listed keys').toEqual([]);
+  }
   for (const [name, v] of Object.entries((ex['cookies'] as Props) ?? {})) expect(matches(v, extra.storage!().cookies[name], memory), `cookie ${name}`).toBe(true);
 }
 
@@ -213,8 +220,6 @@ export function value(v: unknown): unknown {
 /** The options as the fixtures spell them, in this SDK's names. */
 export function options(o: Props = {}): Props {
   const out: Props = { ...o };
-  if ('writeKey' in out) (out['key'] = out['writeKey']), delete out['writeKey'];
-  if ('shutdownTimeout' in out) (out['shutdownTimeoutMs'] = out['shutdownTimeout']), delete out['shutdownTimeout'];
   if (out['hooks'] === 'poisonProperty') {
     delete out['hooks'];
     out['beforeTrack'] = (e: Props) => (e['name'] === 'poison' ? { ...e, poison: BigInt(1) } : e);
