@@ -20,6 +20,7 @@ identify('user-42', { email: 'a@b.co' });
 | --- | --- |
 | `@tasalio/browser/react` | `ErrorBoundary`, `reactErrorHandler()` for `createRoot`, `TasalioProvider`, `useTasalio`, `reactRouter(router)`, `tanstackRouter(router)` |
 | `@tasalio/browser/vue` | `app.use(tasalio, { router })`: component errors and route page views |
+| `@tasalio/browser/angular` | `bootstrapApplication(App, { providers: [provideTasalio({ key }), provideRouter(routes)] })`: starts Tasalio, reports what reaches Angular's `ErrorHandler`, and sends page views by route template (`/users/:id`). Angular 18+ |
 | `@tasalio/browser/replay` | `init({ integrations: [replay({ sampleRate: 0.1, onErrorSampleRate: 1 })] })`; the recorder loads on demand |
 | `@tasalio/browser/web-vitals` | `webVitals()`: LCP, INP (with the blocking script), CLS, FCP, TTFB |
 
