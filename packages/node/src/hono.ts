@@ -1,7 +1,7 @@
 import { captureException, getClient, withTasalio } from '@tasalio/node';
 
 interface Context {
-  req: { raw: Request; routePath?: string };
+  req: { raw: Request; routePath?: string; matchedRoutes?: { path: string; method: string }[] };
   env?: unknown;
   executionCtx?: unknown;
   error?: unknown;
@@ -16,6 +16,10 @@ interface Context {
 export function tasalio() {
   return async (c: Context, next: () => Promise<void>) => {
     const run = async () => {
+      // Hono has matched the handler already: records made inside it carry its route.
+      const handler = c.req.matchedRoutes?.filter((r) => r.method !== 'ALL').pop();
+      const before = getClient()?.scope();
+      if (before && handler) before.route = handler.path;
       await next();
       const scope = getClient()?.scope();
       if (scope && c.req.routePath) scope.route = c.req.routePath;
