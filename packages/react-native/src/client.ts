@@ -5,8 +5,8 @@ import { capture, captureMessage as coreMessage, installNoise, type Exception, t
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import type { Breadcrumb, EventName, EventProps, Integration } from '@tasalio/core/options';
 import { onRequest } from '@tasalio/core/patch';
-import type { Scope } from '@tasalio/core/scope';
-import { baggage, propagates, traceparent } from '@tasalio/core/trace';
+import { newTrace, type Scope } from '@tasalio/core/scope';
+import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { hex, isObj, timer, within, type Props } from '@tasalio/core/util';
 import { VERSION } from './version';
 
@@ -195,13 +195,14 @@ export function track<N extends EventName>(name: N, properties?: EventProps<N>):
   when((c) => coreTrack(c, name, properties));
 }
 
-/** A screen view: `$screen` with the screen's name, which also becomes `$route` on what follows. */
+/** A screen view: `$screen` with the screen's name, which also becomes `$route` on what follows, and a new trace for the screen. */
 export function screen(name: string, properties?: Record<string, unknown>): void {
   when((c) => {
     if (typeof name !== 'string' || !name) return c.log.warn('screen needs a name; nothing was sent');
     if (name === c.screen) return;
     c.page.addBreadcrumb({ category: 'navigation', data: { from: c.screen, to: name } });
     c.screen = c.page.route = name;
+    c.page.trace = sample(newTrace(), c.o.tracesSampleRate);
     coreTrack(c, '$screen', { ...(isObj(properties) ? properties : {}), $screen_name: name }, undefined, true);
   });
 }
