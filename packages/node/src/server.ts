@@ -305,7 +305,7 @@ export class ServerClient extends Core {
   }
 
   /** `traceparent` and `baggage` for an outgoing request, or nothing when `url` is not a target. */
-  outgoing(url: string): { headers?: Record<string, string>; done: (status: number) => void } {
+  outgoing(url: string, method = 'GET'): { headers?: Record<string, string>; done: (status: number) => void } {
     const scope = this.scope();
     const targeted = propagates(url, this.targets);
     const span: Live = { trace: { ...scope.trace, s: hex(8), p: scope.trace.s }, name: '', kind: 3, start: now(), attributes: {} };
@@ -319,9 +319,9 @@ export class ServerClient extends Core {
       headers: targeted ? { traceparent: traceparent(span.trace), baggage: baggage('', { device_id: scope.device, session_id: scope.session }), ...(span.trace.ts ? { tracestate: span.trace.ts } : {}) } : undefined,
       done: (status) => {
         if (url.startsWith(this.o.host)) return;
-        span.name = `${host || 'request'}`;
+        span.name = method;
         span.error = status === 0 || status >= 500;
-        span.attributes = { 'server.address': host, 'url.full': url.split(/[?#]/)[0], 'http.response.status_code': status || undefined };
+        span.attributes = { 'http.request.method': method, 'server.address': host, 'url.full': url.split(/[?#]/)[0], 'http.response.status_code': status || undefined };
         this.endSpan(span);
       },
     };
@@ -421,6 +421,13 @@ export function api(get: () => ServerClient | undefined) {
 type Handler = (request: Request, ...rest: any[]) => Response | Promise<Response>;
 type WaitUntil = { waitUntil?(p: Promise<unknown>): void };
 
+/** The platform's `waitUntil`: a handler argument's (Workers, Vercel Edge, Netlify), Supabase's `EdgeRuntime`, or Vercel's request context. */
+export function waitUntil(rest: unknown[] = []): ((p: Promise<unknown>) => void) | undefined {
+  const g = globalThis as { EdgeRuntime?: WaitUntil } & Record<symbol, { get?(): WaitUntil | undefined } | undefined>;
+  const at = [...rest, g.EdgeRuntime, g[Symbol.for('@vercel/request-context')]?.get?.()].find((r): r is WaitUntil => isObj(r) && typeof r['waitUntil'] === 'function');
+  return at && ((p) => at.waitUntil!(p));
+}
+
 /**
  * Wraps a fetch-style handler (Workers, Deno, Bun, Vercel Edge, Supabase Edge Functions, TanStack Start):
  * each request runs in its own scope with a SERVER span, its error is reported, and what it queued is
@@ -441,10 +448,7 @@ export function wrapFetch<H extends Handler>(client: (rest: unknown[]) => Server
         throw error;
       } finally {
         const flush = within(c.flush(), 2000, false);
-        const ctx = rest.find((r): r is WaitUntil => isObj(r) && typeof r['waitUntil'] === 'function');
-        const edge = (globalThis as { EdgeRuntime?: WaitUntil }).EdgeRuntime;
-        if (ctx) ctx.waitUntil!(flush);
-        else if (typeof edge?.waitUntil === 'function') edge.waitUntil(flush);
+        waitUntil(rest)?.(flush);
       }
     });
   }) as H;

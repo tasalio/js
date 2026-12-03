@@ -2,7 +2,7 @@ import { captureException, getClient } from '@tasalio/node';
 
 interface Fastify {
   addHook(name: 'onRequest', fn: (req: { routeOptions?: { url?: string } }, reply: unknown, done: () => void) => void): unknown;
-  addHook(name: 'onError', fn: (req: unknown, reply: { statusCode: number }, error: unknown, done: () => void) => void): unknown;
+  addHook(name: 'onError', fn: (req: { routeOptions?: { url?: string } }, reply: { statusCode: number }, error: unknown, done: () => void) => void): unknown;
 }
 
 /**
@@ -16,7 +16,9 @@ export const tasalioFastify = Object.assign(
       if (scope && req.routeOptions?.url) scope.route = req.routeOptions.url;
       next();
     });
-    app.addHook('onError', (_req, reply, error, next) => {
+    app.addHook('onError', (req, reply, error, next) => {
+      const scope = getClient()?.scope();
+      if (scope && req.routeOptions?.url) scope.route ??= req.routeOptions.url;
       const status = Number((error as { statusCode?: unknown })?.statusCode ?? reply.statusCode);
       if (!(status >= 400 && status < 500)) captureException(error, { handled: false, mechanism: 'framework' });
       next();
