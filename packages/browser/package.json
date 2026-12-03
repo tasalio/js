@@ -43,7 +43,7 @@
   "typesVersions": { "*": { "react": ["./dist/react.d.cts"], "vue": ["./dist/vue.d.cts"], "angular": ["./dist/angular.d.cts"], "replay": ["./dist/replay.d.cts"], "web-vitals": ["./dist/web-vitals.d.cts"] } },
   "files": ["dist", "README.md", "LICENSE"],
   "scripts": {
-    "build": "node ../../scripts/version.mjs && tsup",
+    "build": "rm -rf dist && node ../../scripts/version.mjs && tsup",
     "typecheck": "tsc -p tsconfig.json"
   },
   "peerDependencies": {
