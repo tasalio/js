@@ -31,11 +31,11 @@ export interface Resolved extends Required<Omit<CommonOptions, 'release' | 'befo
 }
 
 export const DEFAULTS = {
-  key: '', host: 'https://in.tasalio.com', enabled: true, debug: false, release: '', environment: 'production', service: '',
+  key: '', host: 'https://in.tasalio.com', enabled: true, environment: 'production',
   errors: true, events: true, logs: true, traces: true,
   errorSampleRate: 1, eventSampleRate: 1, tracesSampleRate: 1,
   flushAt: 20, flushIntervalMs: 5000, maxQueueSize: 1000, requestTimeoutMs: 10_000, shutdownTimeoutMs: 2000,
-  sendDefaultPii: false, redactedKeys: [] as string[], ignoreErrors: [] as Pattern[], integrations: [] as Integration[],
+  redactedKeys: [] as string[], ignoreErrors: [] as Pattern[], integrations: [] as Integration[],
   defaultIntegrations: true, tracePropagationTargets: [] as Pattern[],
 };
 
