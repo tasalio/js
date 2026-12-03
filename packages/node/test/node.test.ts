@@ -58,6 +58,27 @@ describe('express errors', () => {
   });
 });
 
+describe('incoming node:http', () => {
+  it('events and errors in an Express-style handler carry the route matched after the request began', async () => {
+    start();
+    const server = http.createServer((req, res) => {
+      Object.assign(req, { baseUrl: '/api', route: { path: '/users/:id' } });
+      sdk.track('viewed');
+      sdk.captureException(new Error('in handler'));
+      res.end('ok');
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as AddressInfo;
+    await new Promise<void>((r) => http.get(`http://127.0.0.1:${port}/api/users/7`, (res) => res.resume().on('end', r)));
+    server.close();
+    await sdk.flush();
+    const event = (sent.find((s) => s.path === '/v1/batch')!.body['batch'] as { context: Record<string, unknown> }[])[0]!;
+    const error = (sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { context: Record<string, unknown> }[])[0]!;
+    expect([event.context['$route'], error.context['$route']]).toEqual(['/api/users/:id', '/api/users/:id']);
+    expect(spans().find((s) => s['kind'] === 2)!['name']).toBe('GET /api/users/:id');
+  });
+});
+
 describe('waitUntil', () => {
   it('comes from the handler context, Supabase EdgeRuntime or the Vercel request context', () => {
     const calls: string[] = [];
