@@ -43,4 +43,4 @@ export const BROWSER_NOISE = [
   /^Loading (?:CSS )?chunk \d+ failed/,
 ];
 
-export const SENSITIVE = ['password', 'passwd', 'pwd', 'secret', 'token', 'auth', 'api_key', 'apikey', 'jwt', 'bearer', 'session', 'sid', 'cookie', 'csrf', 'xsrf', 'credential', 'card', 'cvv', 'ssn', 'iban'];
+export const SENSITIVE = ['password', 'passwd', 'pwd', 'secret', 'token', 'auth', 'authorization', 'api key', 'apikey', 'private key', 'jwt', 'bearer', 'session', 'session id', 'sessionid', 'sid', 'cookie', 'set cookie', 'csrf', 'xsrf', 'credential', 'credentials', 'card number', 'cvv', 'ssn', 'iban'];

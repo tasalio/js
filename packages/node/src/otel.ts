@@ -11,7 +11,7 @@ export const identityProcessor = {
     const s = getClient()?.scope();
     if (!s) return;
     const a: Attributes = {};
-    if (s.device) a['tasalio.device_id'] = s.device;
+    if (s.device) a['device.id'] = a['tasalio.device_id'] = s.device;
     if (s.session) a['session.id'] = s.session;
     if (s.user) a['enduser.id'] = s.user;
     span.setAttributes(a);

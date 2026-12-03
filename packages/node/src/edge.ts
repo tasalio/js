@@ -5,6 +5,7 @@ export type { ServerOptions as EdgeOptions } from './server';
 export { VERSION } from './version';
 
 const G = globalThis as { __tasalio_edge__?: ServerClient; AsyncLocalStorage?: new () => Als<Scope> };
+let loading: Promise<unknown> | undefined;
 
 /**
  * Starts Tasalio in an edge runtime (Workers, Vercel Edge, Deno, Bun) with no `node:` imports. Scopes
@@ -13,8 +14,9 @@ const G = globalThis as { __tasalio_edge__?: ServerClient; AsyncLocalStorage?: n
 export function init(options?: ServerOptions): ServerClient {
   if (G.__tasalio_edge__) return G.__tasalio_edge__;
   const c = new ServerClient(options, G.AsyncLocalStorage ? new G.AsyncLocalStorage() : undefined, [], 'tasalio-node');
+  if (c.d) c.d.serial = false;
   if (!c.als)
-    import(/* @vite-ignore */ ['node', 'async_hooks'].join(':'))
+    loading = import(/* @vite-ignore */ ['node', 'async_hooks'].join(':'))
       .then((m: { AsyncLocalStorage: new () => Als<Scope> }) => Object.assign(c, { als: new m.AsyncLocalStorage() }))
       .catch(() => c.log.debug('no AsyncLocalStorage here: concurrent requests share one scope'));
   return (G.__tasalio_edge__ = c);
@@ -32,5 +34,10 @@ export const getClient = (): ServerClient | undefined => G.__tasalio_edge__;
  * `export default { fetch: withTasalio((env) => ({ key: env.TASALIO_KEY }), handler) }`.
  */
 export function withTasalio<H extends (request: Request, ...rest: any[]) => Response | Promise<Response>>(options: ServerOptions | ((env: any) => ServerOptions), handler: H): H {
-  return wrapFetch((rest) => G.__tasalio_edge__ ?? init(typeof options === 'function' ? options(rest[0] ?? {}) : options), handler);
+  const wrapped = wrapFetch(() => G.__tasalio_edge__, handler);
+  return (async (request: Request, ...rest: unknown[]) => {
+    if (!G.__tasalio_edge__) init(typeof options === 'function' ? options(rest[0] ?? {}) : options);
+    await loading;
+    return wrapped(request, ...rest);
+  }) as H;
 }

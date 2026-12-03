@@ -11,9 +11,12 @@ export interface Bounds {
   readonly keys?: number;
 }
 
+const words = (s: string) => ` ${s.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[\s_.-]+/).filter(Boolean).join(' ')} `;
+
+/** A key matches an entry when the entry's words appear in it as a run: `user_token`, not `author` (spec section 19). */
 export function sensitive(key: string, extra: readonly string[]): boolean {
-  const k = key.toLowerCase();
-  return SENSITIVE.some((s) => k.includes(s)) || extra.some((s) => s !== '' && k.includes(s.toLowerCase()));
+  const k = words(key);
+  return [...SENSITIVE, ...extra].some((s) => s.trim() !== '' && k.includes(words(s)));
 }
 
 function keysOf(v: object): string[] {

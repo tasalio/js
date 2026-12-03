@@ -75,7 +75,7 @@ export const httpIntegration = (): Integration => ({
       if (out) p.then((r) => out.done(r.status), () => out.done(0));
       return p;
     } as typeof globalThis.fetch;
-    c.fetch = c.o.transport ? c.fetch : fetch;
+    c.fetch = c.o.transport ? c.fetch : fetch.bind(globalThis);
     return () => {
       proto.emit = emit;
       globalThis.fetch = fetch;
