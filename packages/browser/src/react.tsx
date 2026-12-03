@@ -2,7 +2,24 @@ import { Component, createElement, useEffect, type ErrorInfo, type ReactNode } f
 import { captureException, getClient, init, type BrowserOptions } from '@tasalio/browser';
 import * as api from '@tasalio/browser';
 
-const component = (info?: { componentStack?: string | null }) => ({ react: { componentStack: info?.componentStack?.slice(0, 2000) } });
+/**
+ * The component stack becomes the error's `cause`, a frame list like any other, so source maps apply to it.
+ * An error that already has a cause keeps it.
+ */
+function withComponents(error: unknown, info?: { componentStack?: string | null }): unknown {
+  const stack = info?.componentStack;
+  if (stack && error instanceof Error && error.cause === undefined) {
+    const components = new Error(error.message);
+    components.name = `React ErrorBoundary ${error.name}`;
+    components.stack = stack;
+    try {
+      error.cause = components;
+    } catch {
+      // a frozen error is sent as it is
+    }
+  }
+  return error;
+}
 
 /**
  * For `createRoot(el, { onUncaughtError: reactErrorHandler(), onCaughtError: reactErrorHandler() })`.
@@ -10,7 +27,7 @@ const component = (info?: { componentStack?: string | null }) => ({ react: { com
  */
 export function reactErrorHandler(fn?: (error: unknown, info: ErrorInfo) => void) {
   return (error: unknown, info: ErrorInfo) => {
-    captureException(error, { handled: false, mechanism: 'framework', context: component(info) });
+    captureException(withComponents(error, info), { handled: false, mechanism: 'framework' });
     fn?.(error, info);
   };
 }
@@ -28,7 +45,9 @@ export class ErrorBoundary extends Component<BoundaryProps, { error: unknown; fa
     return { error, failed: true };
   }
   override componentDidCatch(error: unknown, info: ErrorInfo) {
-    captureException(error, { handled: true, mechanism: 'framework', context: component(info) });
+    // Handled only when the app shows a fallback or deals with it itself.
+    const handled = this.props.fallback !== undefined || !!this.props.onError;
+    captureException(withComponents(error, info), { handled, mechanism: 'framework' });
     this.props.onError?.(error, info);
   }
   override render() {

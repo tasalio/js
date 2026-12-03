@@ -1,6 +1,7 @@
 import { record as rrweb } from '@rrweb/record';
-import { fnv, isObj, uuid, type Props } from '@tasalio/core/util';
-import type { BrowserClient } from './client';
+import { gzip } from '@tasalio/core/http';
+import { bytes as size, fnv, isObj, str, timer as later, uuid, type Props } from '@tasalio/core/util';
+import { keepalive, type BrowserClient } from './client';
 import type { ReplaySettings } from './replay';
 import { VERSION } from './version';
 
@@ -11,6 +12,10 @@ const STATE = 'tsl_replay';
 const PARKED = 'tsl_replay_buffer';
 const strip = (href: string) => href.split(/[?#]/)[0]!.slice(0, 2048);
 const at = (line: string) => Number(/"timestamp":(\d+)/.exec(line)?.[1] ?? Date.now());
+// Every input type rrweb can mask, `hidden` (often a CSRF token) and `file` (a local path) included.
+const INPUTS = Object.fromEntries(
+  'color date datetime-local email month number range search tel text time url week textarea select password hidden file'.split(' ').map((t) => [t, true]),
+);
 const ss = {
   get: (k: string) => {
     try {
@@ -33,11 +38,14 @@ const ss = {
 export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): () => void {
   const session = c.actor().session_id!;
   const saved = ss.get(STATE);
-  const resumed = saved?.['s'] === session;
+  // A duplicated tab copies sessionStorage; only the tab that wrote the state resumes it.
+  const resumed = saved?.['s'] === session && saved['tab'] === c.tab;
   let mode: Mode | null = resumed ? (saved['m'] as Mode) : sampled ? 'session' : 'buffer';
   let id = resumed ? String(saved['id']) : uuid();
   let seq = resumed ? Number(saved['seq']) : 0;
   let started = resumed ? Number(saved['t']) : Date.now();
+  let slow = resumed && saved['slow'] === true;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
   const errorAllowed = sampled || fnv(`${session}:replay-error`) < o.errorRate;
   let lines: string[] = [];
   let bytes = 0;
@@ -53,7 +61,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
   let timer: ReturnType<typeof setInterval> | undefined;
   const offs: Array<() => void> = [];
 
-  const save = () => ss.set(STATE, mode && { s: session, id, seq, t: started, m: mode });
+  const save = () => ss.set(STATE, mode && { s: session, tab: c.tab, id, seq, t: started, m: mode, slow });
   const url = (href: string) => {
     const u = strip(href);
     if (urls[urls.length - 1] !== u && urls.length < 25) urls.push(u);
@@ -73,6 +81,16 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
   };
 
   const emit = (e: Event, checkout?: boolean) => {
+    try {
+      take(e, checkout);
+    } catch (error) {
+      c.log.debug(`replay: an event was skipped: ${str(error)}`);
+    }
+  };
+  const take = (e: Event, checkout?: boolean) => {
+    // A checkout that never delivers its full snapshot leaves rrweb stuck: start it again.
+    if (e.type === 4) watchdog ??= later(() => ((watchdog = undefined), mode && (c.log.debug('replay: no full snapshot, restarting'), start())), 5000);
+    if (e.type === 2) watchdog = void clearTimeout(watchdog);
     if (!mode || excluded) return;
     if (mode === 'buffer' && checkout && e.type === 4) clear();
     const source = e.type === 3 ? e.data?.['source'] : undefined;
@@ -98,9 +116,10 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
     if (e.type === 4 && typeof e.data?.['href'] === 'string') url((e.data['href'] = strip(e.data['href'])));
     lastInput ||= e.timestamp;
     const line = JSON.stringify(e);
+    const weight = size(line);
     lines.push(line);
-    bytes += line.length;
-    unsent += line.length;
+    bytes += weight;
+    unsent += weight;
     if (mode === 'buffer' && bytes > 20 << 20) clear();
     if (unsent > 20 << 20) return stop('more than 20 MiB not yet sent');
     if (mode === 'session' && bytes >= 1 << 20) void flush();
@@ -138,12 +157,15 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
     seq++;
     save();
     sending = sending.then(async () => {
-      const zipped = await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
+      const zipped = await gzip(text);
+      if (!zipped) return void c.log.debug('replay: a segment could not be compressed and was dropped');
       const body = new Blob([JSON.stringify(meta), '\n', zipped], { type: 'text/plain' });
       for (let tries = 0; tries < 3; tries++) {
+        const release = keepalive(body.size);
         const status = await c
-          .fetch(`${c.o.host}/v1/replay?_k=${encodeURIComponent(c.o.key)}`, { method: 'POST', body, credentials: 'omit', keepalive: body.size < 60_000 })
-          .then((r) => r.status, () => 0);
+          .fetch(`${c.o.host}/v1/replay?_k=${encodeURIComponent(c.o.key)}`, { method: 'POST', body, credentials: 'omit', redirect: 'manual', keepalive: !!release })
+          .then((r) => r.status, () => 0)
+          .finally(() => release?.());
         if (status === 403 || status === 409 || status === 429) return stop(`the server answered ${status}`);
         if (status !== 503 && status !== 0) break;
         await new Promise((r) => setTimeout(r, 1000 * 2 ** tries));
@@ -156,26 +178,37 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
 
   const start = () => {
     halt();
-    stopRecording = rrweb<Event>({
-      emit,
-      checkoutEveryNms: mode === 'buffer' ? 60_000 : 300_000,
-      blockSelector: o.block || undefined,
-      maskTextSelector: o.maskAllText ? '*' : o.mask || undefined,
-      maskAllInputs: true,
-      maskTextFn: (t, el) => (o.unmask && el?.closest(o.unmask) ? t : t.replace(/\S/g, '*')),
-      maskInputFn: (t) => '*'.repeat(t.length),
-      slimDOMOptions: 'all',
-      inlineStylesheet: true,
-      sampling: { mousemove: 50, scroll: 150, input: 'last' },
-      errorHandler: () => true,
-    }) as (() => void) | undefined;
+    const t0 = performance.now();
+    stopRecording = c.guard('replay', () =>
+      rrweb<Event>({
+        emit,
+        checkoutEveryNms: mode === 'buffer' ? 60_000 : 300_000,
+        blockSelector: o.block || undefined,
+        maskTextSelector: o.maskAllText ? '*' : o.mask || undefined,
+        maskInputOptions: INPUTS,
+        maskTextFn: (t, el) => (o.unmask && el?.closest(o.unmask) ? t : t.replace(/\S/g, '*')),
+        maskInputFn: (t) => '*'.repeat(t.length),
+        slimDOMOptions: 'all',
+        inlineStylesheet: !slow,
+        sampling: { mousemove: 50, scroll: 150, input: 'last' },
+        // rrweb's own failures stay inside it; the page's own (a CSS rule its insertRule refuses) reach the page.
+        errorHandler: (error) => !(error instanceof DOMException),
+      }),
+    ) as (() => void) | undefined;
+    if (!stopRecording) return stop('rrweb did not start');
+    if (!slow && performance.now() - t0 > 500) {
+      slow = true;
+      save();
+      c.log.debug('replay: the first snapshot took over 500 ms; stylesheets are no longer inlined for this session');
+    }
     if (mode === 'session' && !timer) timer = setInterval(() => void flush(), 5000);
   };
   const halt = () => {
     c.guard('replay', () => stopRecording?.());
     stopRecording = undefined;
     clearInterval(timer);
-    timer = undefined;
+    clearTimeout(watchdog);
+    timer = watchdog = undefined;
   };
   const stop = (why: string) => {
     c.log.debug(`replay stopped: ${why}`);
@@ -201,9 +234,9 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
   if (mode === 'buffer') {
     const parked = ss.get(PARKED);
     ss.set(PARKED, undefined);
-    if (parked?.['s'] === session && parked['id'] === id && Array.isArray(parked['lines'])) {
+    if (parked?.['s'] === session && parked['tab'] === c.tab && parked['id'] === id && Array.isArray(parked['lines'])) {
       lines = parked['lines'] as string[];
-      bytes = lines.reduce((s, l) => s + l.length, 0);
+      bytes = lines.reduce((s, l) => s + size(l), 0);
       if (isObj(parked['n'])) n = parked['n'] as typeof n;
       urls = Array.isArray(parked['u']) ? (parked['u'] as string[]) : [];
     }
@@ -212,9 +245,10 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
   excluded = blocked();
   save();
   start();
+  if (!mode) return () => undefined;
 
   const onPark = () => {
-    if (mode === 'buffer' && bytes && bytes < 1 << 20) ss.set(PARKED, { s: session, id, lines, n, u: urls });
+    if (mode === 'buffer' && bytes && bytes < 1 << 20) ss.set(PARKED, { s: session, tab: c.tab, id, lines, n, u: urls });
   };
   addEventListener('pagehide', onPark);
   offs.push(
