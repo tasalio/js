@@ -55,3 +55,13 @@ it('offline records survive a relaunch with their ids, and failed connections ne
   c.save();
   expect(disk.has('tsl_q')).toBe(false);
 });
+
+it('without storage it keeps memory and says so once', async () => {
+  const warned: string[] = [];
+  const logger = { debug: () => {}, info: () => {}, warn: (m: string) => warned.push(m), error: () => {} };
+  const c = sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: new Ingest().transport, logger }, Promise.resolve(undefined), {}, []);
+  await c.ready;
+  sdk.track('kept_in_memory');
+  expect(warned.filter((m) => m.includes('no storage'))).toHaveLength(1);
+  expect(await sdk.flush()).toBe(true);
+});

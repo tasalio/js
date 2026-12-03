@@ -3,7 +3,7 @@
 Tasalio for React Native and Expo: errors, events, screens, sessions and an offline queue. JavaScript only, so it runs in Expo Go. MIT.
 
 ```sh
-npx expo install @tasalio/react-native @react-native-async-storage/async-storage
+npx expo install @tasalio/react-native
 ```
 
 ```tsx
@@ -23,9 +23,20 @@ With React Navigation instead of Expo Router: `<NavigationContainer ref={ref} on
 - **Screens:** a `$screen` per route, named by the file route (`/users/[id]`, groups left out) or the React Navigation route name. It is `$route` on everything after it.
 - **Lifecycle:** `$app_open` (with `$from_background`) and `$app_background`. Going to the background saves and sends the queue.
 - **Errors:** uncaught errors through `ErrorUtils` and, on Hermes, unhandled promise rejections. `<ErrorBoundary fallback={...}>` reports render errors.
-- **Offline:** records wait in AsyncStorage (`tsl_q`) until a send works, across restarts, for up to 7 days.
-- **Identity:** `tsl_did`, `tsl_ses`, `tsl_uid`, `tsl_props` and `tsl_consent` in AsyncStorage. Call `reset()` on logout.
+- **Offline:** records wait in storage (`tsl_q`) until a send works, across restarts, for up to 7 days.
+- **Identity:** `tsl_did`, `tsl_ses`, `tsl_uid`, `tsl_props` and `tsl_consent` in storage. Call `reset()` on logout.
 - **Your API:** requests to `tracePropagationTargets` carry `traceparent` and `baggage`, so a backend on `@tasalio/node` joins the app's trace, device and session.
+
+## Storage
+
+Identity and the unsent queue are kept between launches in `storage`: anything with `getItem`, `setItem` and `removeItem` that return promises. AsyncStorage, MMKV wrappers and `expo-secure-store` all fit.
+
+```tsx
+import * as SecureStore from 'expo-secure-store';
+init({ storage: { getItem: SecureStore.getItemAsync, setItem: SecureStore.setItemAsync, removeItem: SecureStore.deleteItemAsync } });
+```
+
+Without `storage`, the SDK uses `@react-native-async-storage/async-storage` if your app has it installed. Otherwise it keeps everything in memory until the app closes and logs one warning. `persistence: 'memory'` keeps nothing on purpose.
 
 ## Releases and source maps
 
