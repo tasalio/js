@@ -1,0 +1,203 @@
+import type { CallOptions, Core } from './client';
+import { BROWSER_NOISE, DENY_MESSAGES, MAX_EXCEPTIONS, MAX_FRAME_STRING, MAX_FRAMES, MAX_MESSAGE, MAX_STACK_RAW, MAX_TYPE, NON_APP_SCHEMES } from './limits';
+import { tagValue } from './normalize';
+import { matches } from './options';
+import { cut, iso, isObj, now, str, uuid, type Props } from './util';
+
+export interface Frame {
+  file: string;
+  line: number;
+  col?: number;
+  function?: string;
+  in_app: boolean;
+  debug_id?: string;
+  pre_context?: string[];
+  context_line?: string;
+  post_context?: string[];
+}
+
+export interface Exception {
+  type: string;
+  value: string;
+  stack: Frame[];
+  stack_raw?: string;
+}
+
+const V8 = /^\s*at (?:(.+?)\s+\()?(?:address at )?(.+?)(?::(\d+))?(?::(\d+))?\)?\s*$/;
+const GECKO = /^\s*(?:([^@]*)@)?(.+?):(\d+)(?::(\d+))?\s*$/;
+const NOT_APP = /node_modules|[\\/]vendor[\\/]|^(?:chrome|moz|safari-web|safari)-extension:|^chrome:|^about:|^webpack-internal:|^node:|^internal[\\/]|\[native code\]/;
+
+/** Engine stack text to wire frames: crash last, 0-based columns (spec section 7.1). */
+export function parseStack(stack: unknown): Frame[] {
+  if (typeof stack !== 'string') return [];
+  const frames: Frame[] = [];
+  for (let raw of stack.split('\n')) {
+    raw = raw.slice(0, 1024).trim().replace(/\(error: (.*)\)/, '($1)');
+    if (!raw.startsWith('at ') && !raw.includes('@')) continue;
+    const m = V8.exec(raw) ?? GECKO.exec(raw);
+    if (!m) continue;
+    let file = (m[2] ?? '').trim();
+    if (!file || /^(native|\[native code\]|unknown location|<anonymous>)$/.test(file)) continue;
+    file = /eval at [^(]+\((.+?):\d+:\d+\)/.exec(file)?.[1] ?? file;
+    if (file.startsWith('file://')) file = file.slice(7).replace(/^\/([A-Za-z]:)/, '$1');
+    const fn = (m[1] ?? '').trim();
+    const frame: Frame = { file: cut(file, MAX_FRAME_STRING), line: Number(m[3] ?? 0), in_app: !NOT_APP.test(file) };
+    if (fn && fn !== '<anonymous>') frame.function = cut(fn, MAX_FRAME_STRING);
+    if (m[4] !== undefined) frame.col = Math.max(0, Number(m[4]) - 1);
+    frames.push(frame);
+    if (frames.length >= MAX_FRAMES * 4) break;
+  }
+  return collapse(frames).slice(0, MAX_FRAMES).reverse();
+}
+
+/** Keeps one copy of a repeated cycle of frames, so a stack overflow is one readable loop. */
+function collapse(frames: Frame[]): Frame[] {
+  const key = (f?: Frame) => (f ? `${f.file}|${f.function}|${f.line}|${f.col}` : '');
+  const out: Frame[] = [];
+  for (let i = 0; i < frames.length; ) {
+    let skipped = false;
+    for (let p = 1; p <= 10 && i + 2 * p <= frames.length; p++) {
+      let reps = 1;
+      while (i + (reps + 1) * p <= frames.length && frames.slice(i, i + p).every((f, k) => key(f) === key(frames[i + reps * p + k]))) reps++;
+      if (reps > 1) {
+        out.push(...frames.slice(i, i + p));
+        i += reps * p;
+        skipped = true;
+        break;
+      }
+    }
+    if (!skipped) out.push(frames[i++]!);
+  }
+  return out;
+}
+
+const errorLike = (v: unknown): v is { name?: unknown; message?: unknown; stack?: unknown; cause?: unknown } =>
+  v instanceof Error || (isObj(v) && typeof v['message'] === 'string' && (typeof v['stack'] === 'string' || typeof v['name'] === 'string'));
+
+function one(v: unknown): Exception {
+  if (errorLike(v)) {
+    const stack = parseStack(v.stack);
+    const e: Exception = { type: cut(str(v.name) || 'Error', MAX_TYPE), value: cut(str(v.message ?? ''), MAX_MESSAGE), stack };
+    if (!stack.length && typeof v.stack === 'string' && v.stack) e.stack_raw = cut(v.stack, MAX_STACK_RAW);
+    return e;
+  }
+  if (isObj(v)) {
+    for (const k of ['message', 'error', 'reason', 'code', 'name']) {
+      if (typeof v[k] === 'string' && v[k]) return { type: 'Error', value: `Rejected with a non-Error value: ${cut(v[k] as string, MAX_MESSAGE)}`, stack: [] };
+    }
+    let json = '';
+    try {
+      json = JSON.stringify(v).slice(0, 512);
+    } catch {
+      // described by its keys alone
+    }
+    return { type: 'Error', value: cut(`Rejected with a non-Error value: ${json || `object with keys ${Object.keys(v).slice(0, 10).join(', ')}`}`, MAX_MESSAGE), stack: [] };
+  }
+  return { type: 'Error', value: cut(typeof v === 'string' ? v : `Rejected with a non-Error value: ${str(v)}`, MAX_MESSAGE), stack: [] };
+}
+
+/** The cause chain, thrown first (spec section 7.1). */
+export function exceptions(error: unknown): { list: Exception[]; synthetic: boolean } {
+  const list: Exception[] = [];
+  const seen = new Set<unknown>();
+  let synthetic = !errorLike(error);
+  for (let v = error; v !== undefined && v !== null && list.length < MAX_EXCEPTIONS && !seen.has(v); ) {
+    seen.add(v);
+    list.push(one(v));
+    const next: unknown = isObj(v) || v instanceof Error ? ((v as Props)['cause'] ?? (Array.isArray((v as Props)['errors']) ? ((v as Props)['errors'] as unknown[])[0] : undefined)) : undefined;
+    v = next;
+  }
+  if (!list.length) list.push(one(error));
+  if (synthetic && !list[0]!.stack.length) {
+    const own = parseStack(new Error().stack).filter((f) => f.in_app);
+    if (own.length) list[0]!.stack = own;
+  } else synthetic = false;
+  return { list, synthetic };
+}
+
+export interface Hint extends CallOptions {
+  handled?: unknown;
+  level?: unknown;
+  mechanism?: unknown;
+  tags?: unknown;
+  context?: unknown;
+  fingerprint?: unknown;
+  request?: unknown;
+}
+
+const LEVELS = ['fatal', 'error', 'warning', 'info'];
+
+/** Builds and submits an error record; returns its `event_id`, or '' when dropped. */
+export function capture(c: Core, error: unknown, hint: Hint = {}, message?: string): string {
+  return (
+    c.guard('captureException', () => {
+      const d = c.d;
+      if (!d || !c.o.errors || !c.allowed('error')) return '';
+      if (typeof error === 'object' && error !== null) {
+        if (c.seen.has(error)) return '';
+        c.seen.add(error);
+      }
+      const h: Hint = isObj(hint) ? hint : {};
+      const scope = c.scope();
+      const { list, synthetic } = message === undefined ? exceptions(error) : { list: [{ type: 'Message', value: cut(message, MAX_MESSAGE), stack: [] } as Exception], synthetic: true };
+      if (message !== undefined) list[0]!.stack = parseStack(new Error().stack).filter((f) => f.in_app);
+      c.emit('frames', list);
+      const who = c.actor(scope, h as Props) ?? {};
+      const top = list[0]!;
+      const crash = top.stack[top.stack.length - 1];
+      const shape = `${top.type}|${top.value}|${crash?.file}|${crash?.line}|${who.user_id}|${who.device_id}`;
+      const t = now();
+      for (const [k, at] of c.recent) if (t - at > 5000) c.recent.delete(k);
+      if (c.recent.has(shape)) return d.count('deduplicated', 'error'), '';
+      c.recent.set(shape, t);
+      const tags = { ...scope.tags };
+      if (isObj(h.tags)) for (const [k, v] of Object.entries(h.tags)) if (tagValue(v) !== undefined) tags[k.slice(0, 32)] = tagValue(v)!;
+      const mechanism = { type: typeof h.mechanism === 'string' ? h.mechanism : 'manual', handled: h.handled !== false, synthetic };
+      const level = typeof h.level === 'string' && LEVELS.includes(h.level) ? h.level : 'error';
+      const record: Props = {
+        event_id: uuid(),
+        timestamp: iso(t),
+        level,
+        environment: c.o.environment,
+        ...(c.o.release ? { release: c.o.release } : {}),
+        ...who,
+        trace_id: scope.trace.t,
+        span_id: scope.trace.s,
+        exceptions: list,
+        mechanism,
+        breadcrumbs: scope.crumbs.slice(),
+        tags,
+        context: { ...c.context(scope), ...(scope.route ? { $route: scope.route } : {}), ...scope.ctx, ...c.clean(h.context) },
+      };
+      const request = isObj(h.request) ? c.clean(h.request) : scope.request;
+      if (request) record['request'] = request;
+      if (Array.isArray(h.fingerprint)) record['fingerprint'] = h.fingerprint.slice(0, 8).map((p) => cut(str(p), 128));
+      c.emit('capture', record);
+      return c.submit('error', record, c.o.beforeSend, c.o.errorSampleRate) ? (record['event_id'] as string) : '';
+    }) ?? ''
+  );
+}
+
+export function captureMessage(c: Core, message: unknown, level?: unknown, hint?: unknown): string {
+  const h = isObj(level) ? level : isObj(hint) ? hint : {};
+  const lvl = typeof level === 'string' ? level : h['level'] ?? 'info';
+  return typeof message === 'string' && message ? capture(c, undefined, { ...h, level: lvl }, message) : (c.log.warn('captureMessage needs a message'), '');
+}
+
+/** Known noise and `ignoreErrors` (spec section 7.3), dropped before the hook. */
+export function installNoise(c: Core): void {
+  c.noise = (r) => {
+    const list = Array.isArray(r['exceptions']) ? (r['exceptions'] as Exception[]) : [];
+    const top = list[0];
+    if (!top) return undefined;
+    const message = str(top.value);
+    if (DENY_MESSAGES.some((m) => message.includes(m))) return 'known noise';
+    if (c.client) {
+      const frames = top.stack ?? [];
+      if (frames.length && frames.every((f) => NON_APP_SCHEMES.some((s) => str(f.file).startsWith(s)))) return 'every frame is in a browser extension';
+      if (BROWSER_NOISE.some((p) => p.test(message))) return 'known browser noise';
+    }
+    if (matches(c.ignore, message) || matches(c.ignore, str(top.type)) || matches(c.ignore, `${top.type}: ${message}`)) return 'ignoreErrors';
+    return undefined;
+  };
+}

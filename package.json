@@ -1,0 +1,26 @@
+{
+  "name": "tasalio-js",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.3.4",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "pnpm -r --filter './packages/*' build",
+    "test": "vitest run",
+    "typecheck": "pnpm -r --filter './packages/*' typecheck",
+    "size": "node scripts/size.mjs",
+    "attw": "pnpm -r --filter './packages/*' --filter '!@tasalio/core' exec attw --pack . --profile node16",
+    "e2e": "node e2e/run.mjs"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@changesets/cli": "^3.1.0",
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
+    "tsup": "^9.0.0",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

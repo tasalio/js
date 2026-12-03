@@ -1,0 +1,7 @@
+packages:
+  - packages/*
+  - e2e/apps/*
+allowBuilds:
+  esbuild: true
+  workerd: true
+  sharp: true

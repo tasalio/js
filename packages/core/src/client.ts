@@ -1,0 +1,307 @@
+import { Dispatcher, type Category, type Reply } from './dispatcher';
+import { MAX_PROPS } from './limits';
+import { Log } from './log';
+import { clean } from './normalize';
+import { COMMON, patterns, resolve, type CommonOptions, type Integration, type Pattern } from './options';
+import { Scope } from './scope';
+import { describeDrop, parseTraits, validId } from './traits';
+import { iso, isObj, sampled, str, uuid, within, type Props } from './util';
+
+export interface Actor {
+  user_id?: string;
+  device_id?: string;
+  session_id?: string;
+}
+
+export interface Resolved extends Required<Omit<CommonOptions, 'release' | 'beforeSend' | 'beforeTrack' | 'beforeBreadcrumb' | 'logger' | 'transport' | 'key'>> {
+  key: string;
+  release: string;
+  service: string;
+  logs: boolean;
+  traces: boolean;
+  beforeSend?: CommonOptions['beforeSend'];
+  beforeTrack?: CommonOptions['beforeTrack'];
+  beforeBreadcrumb?: CommonOptions['beforeBreadcrumb'];
+  beforeSendLog?: CommonOptions['beforeSend'];
+  beforeSendSpan?: CommonOptions['beforeSend'];
+  logger?: CommonOptions['logger'];
+  transport?: CommonOptions['transport'];
+  $given: Props;
+  [extra: string]: unknown;
+}
+
+export const DEFAULTS = {
+  key: '', host: 'https://in.tasalio.com', enabled: true, debug: false, release: '', environment: 'production', service: '',
+  errors: true, events: true, logs: true, traces: true,
+  errorSampleRate: 1, eventSampleRate: 1, tracesSampleRate: 1,
+  flushAt: 20, flushIntervalMs: 5000, maxQueueSize: 1000, requestTimeoutMs: 10_000, shutdownTimeoutMs: 2000,
+  sendDefaultPii: false, redactedKeys: [] as string[], ignoreErrors: [] as Pattern[], integrations: [] as Integration[],
+  defaultIntegrations: true, tracePropagationTargets: [] as Pattern[],
+};
+
+export type Processor = (record: Props, category: Category) => Props | null | undefined;
+type Listener = (payload: unknown) => void;
+
+/**
+ * The client every runtime shares: options, the record pipeline (spec section 14), the dispatcher,
+ * integrations and the close/flush contract. A runtime supplies scope and identity.
+ */
+export abstract class Core {
+  log = new Log();
+  readonly o: Resolved;
+  d?: Dispatcher;
+  redact: string[];
+  ignore: Pattern[];
+  targets: Pattern[];
+  closed?: Promise<boolean>;
+  ready: Promise<void> = Promise.resolve();
+  readonly procs: Processor[] = [];
+  /** Turns a record away before hooks: known noise, ignoreErrors. */
+  noise?: (record: Props) => string | undefined;
+  /** One failure seen by two handlers is reported once; one shape repeated within 5 s is counted, not sent (spec section 7.4). */
+  readonly seen = new WeakSet<object>();
+  readonly recent = new Map<string, number>();
+  private listeners = new Map<string, Listener[]>();
+  private teardowns = new Map<string, (() => void) | void>();
+
+  constructor(
+    input: unknown,
+    readonly lib: string,
+    readonly version: string,
+    readonly client: boolean,
+    schema: Record<string, 'b' | 'n' | 'r' | 's' | 'f' | 'a' | 'o' | 'x'> = {},
+    defaults: Props = {},
+  ) {
+    const opts = isObj(input) ? input : {};
+    if (isObj(opts['logger'])) this.log = new Log(opts['debug'] === true, opts['logger'] as never);
+    this.o = resolve(input, { ...COMMON, ...schema }, { ...DEFAULTS, ...defaults }, this.log) as unknown as Resolved;
+    this.log.verbose = this.o.debug;
+    this.redact = patterns(this.o.redactedKeys, this.log, 'redactedKeys').filter((p): p is string => typeof p === 'string');
+    this.ignore = patterns(this.o.ignoreErrors, this.log, 'ignoreErrors');
+    this.targets = patterns(this.o.tracePropagationTargets, this.log, 'tracePropagationTargets');
+    if (!this.o.enabled) return;
+    const key = this.o.key;
+    if (!key) {
+      this.log.error('no key was given (option `key` or TASALIO_KEY), so nothing is sent');
+      return;
+    }
+    if (client && /_sk_/.test(key)) {
+      this.log.error('a secret key (tsl_sk_) must never be used in a browser; nothing is sent. Use the public key, tsl_pk_');
+      return;
+    }
+    if (!client && /_pk_/.test(key) && (this.o.logs || this.o.traces)) {
+      this.log.warn('logs and traces need the secret key (tsl_sk_); with a public key only errors and events are sent');
+      this.o.logs = this.o.traces = false;
+    }
+    if (!/^[a-z0-9:/.\-[\]]+$/i.test(this.o.host) && !this.o.host.startsWith('/')) this.log.warn(`host "${this.o.host}" does not look like an address`);
+    this.o.host = this.o.host.replace(/\/+$/, '');
+    const context = JSON.stringify({ $lib: lib, $lib_version: version, $spec: '1.0.0', $environment: this.o.environment, ...(this.o.release ? { $release: this.o.release } : {}) });
+    this.d = new Dispatcher({
+      send: (path, body, gzip) => this.send(path, body, gzip),
+      log: this.log,
+      maxQueueSize: this.o.maxQueueSize,
+      context,
+      online: () => this.online(),
+      changed: () => this.queueChanged(),
+    });
+  }
+
+  /** Installs integrations and asks for remote config. Called by the runtime once it is ready. */
+  protected start(defaults: Integration[]): void {
+    if (!this.d) return;
+    for (const i of [...(this.o.defaultIntegrations ? defaults : []), ...this.o.integrations]) this.use(i);
+  }
+
+  abstract scope(): Scope;
+  /** The ids a record carries. `null` when an explicit per-call id is invalid (spec section 4.3). */
+  abstract actor(scope: Scope, call?: Props): Actor | null;
+  abstract setUser(scope: Scope, user: unknown): void;
+  abstract send(path: string, body: string, gzip: boolean): Promise<Reply>;
+  /** Per-record context, such as the page in a browser. */
+  context(_scope: Scope): Props {
+    return {};
+  }
+  /** Whether consent lets this kind of record out at all. */
+  allowed(_kind: 'event' | 'error'): boolean {
+    return true;
+  }
+  changed(_scope: Scope): void {}
+  queueChanged(): void {}
+  online(): boolean {
+    return true;
+  }
+
+  guard<T>(name: string, fn: () => T): T | undefined {
+    try {
+      return fn();
+    } catch (error) {
+      this.log.warn(`${name} failed inside the SDK and was skipped: ${str(error)}`, name);
+      return undefined;
+    }
+  }
+
+  clean(v: unknown, keys = MAX_PROPS): Props {
+    return clean(v, { redact: this.redact, keys });
+  }
+
+  on(name: 'error' | 'event' | 'breadcrumb' | 'consent' | 'flush' | string, fn: Listener): () => void {
+    const list = this.listeners.get(name) ?? [];
+    list.push(fn);
+    this.listeners.set(name, list);
+    return () => list.splice(list.indexOf(fn) >>> 0, 1);
+  }
+
+  emit(name: string, payload?: unknown): void {
+    for (const fn of this.listeners.get(name) ?? []) this.guard(`${name} listener`, () => fn(payload));
+  }
+
+  /** Adds an integration; a second one with the same name is a no-op. */
+  use(i: Integration): void {
+    this.guard('integration', () => {
+      if (!isObj(i) || typeof i.name !== 'string' || typeof i.setup !== 'function') return this.log.warn('an integration needs a name and a setup function; ignored');
+      if (this.teardowns.has(i.name)) return this.log.debug(`integration ${i.name} is already installed`);
+      this.teardowns.set(i.name, undefined);
+      this.teardowns.set(i.name, this.guard(`integration ${i.name}`, () => i.setup(this as never)));
+    });
+  }
+
+  has(name: string): boolean {
+    return this.teardowns.has(name);
+  }
+
+  /** The record pipeline after a record is built: processors, noise, the hook, the sample, the queue. */
+  submit(category: Category, record: Props, hook?: unknown, rate = 1, unit?: string): boolean {
+    const d = this.d;
+    if (!d || this.closed || d.stopped) return false;
+    let r: Props | null | undefined = record;
+    for (const p of this.procs) {
+      r = this.guard('processor', () => p(r as Props, category));
+      if (!isObj(r)) return d.count('event_processor', category), false;
+    }
+    const why = this.noise?.(r);
+    if (why) {
+      this.log.debug(`dropped an error: ${why}`);
+      return d.count('event_processor', category), false;
+    }
+    if (typeof hook === 'function') {
+      try {
+        r = hook(r);
+      } catch (error) {
+        this.log.warn(`a before-hook threw, so its record was dropped: ${str(error)}`, 'hook threw');
+        r = null;
+      }
+      if (r === null || r === undefined) return d.count('before_send', category), false;
+      if (!isObj(r)) {
+        this.log.warn('a before-hook returned something that is not a record; dropped', 'hook shape');
+        return d.count('before_send', category), false;
+      }
+    }
+    if (!sampled(rate, unit)) return d.count('sample_rate', category), false;
+    let s: string;
+    try {
+      s = JSON.stringify(r);
+    } catch (error) {
+      this.log.warn(`a record could not be serialised (${str(error)}) and was dropped`, 'serialise');
+      return d.count('invalid', category), false;
+    }
+    if (!d.push(category, s)) return false;
+    this.emit(category, r);
+    d.schedule(category === 'error' || d.size >= this.o.flushAt ? 0 : this.o.flushIntervalMs);
+    return true;
+  }
+
+  /** `true` when every record queued now was accepted (spec section 16.2). */
+  flush(timeoutMs?: unknown): Promise<boolean> {
+    if (!this.d) return Promise.resolve(true);
+    if (this.closed || this.d.stopped) return Promise.resolve(false);
+    this.emit('flush');
+    const p = this.d.flush();
+    return typeof timeoutMs === 'number' && timeoutMs >= 0 ? within(p, timeoutMs, false) : p;
+  }
+
+  /** Final flush within one budget, then stops for good. Every call answers the same. */
+  close(timeoutMs?: unknown): Promise<boolean> {
+    return (this.closed ??= (async () => {
+      const d = this.d;
+      for (const [name, teardown] of this.teardowns) if (typeof teardown === 'function') this.guard(`integration ${name}`, teardown);
+      this.teardowns.clear();
+      if (!d) return true;
+      if (d.stopped) return false;
+      this.emit('flush');
+      const ok = await within(d.flush(), typeof timeoutMs === 'number' && timeoutMs >= 0 ? timeoutMs : this.o.shutdownTimeoutMs, false);
+      for (const r of d.routes) for (const e of r.q) d.count('send_error', e.c);
+      if (d.size) this.log.warn(`${d.size} record(s) were still unsent at close`);
+      d.stopped = true;
+      return ok && !d.size;
+    })().catch(() => false));
+  }
+}
+
+export interface CallOptions {
+  userId?: unknown;
+  deviceId?: unknown;
+  sessionId?: unknown;
+  timestamp?: unknown;
+}
+
+export function track(c: Core, name: unknown, properties?: unknown, options?: unknown, internal = false): void {
+  c.guard('track', () => {
+    const d = c.d;
+    if (!d || !c.o.events) return;
+    if (typeof name !== 'string' || !name || (name.startsWith('$') && !internal)) {
+      c.log.warn(typeof name === 'string' && name ? `event names starting with $ are reserved; "${name}" was not sent` : 'track needs an event name; nothing was sent');
+      return d.count('invalid', 'event');
+    }
+    if (!c.allowed('event')) return;
+    const scope = c.scope();
+    const call = isObj(options) ? options : {};
+    const who = c.actor(scope, call);
+    if (!who) {
+      c.log.warn(`"${name}" carried an invalid user or device id and was not sent`);
+      return d.count('invalid', 'event');
+    }
+    const context = { ...c.context(scope), ...(scope.route ? { $route: scope.route } : {}) };
+    const payload = c.clean({ ...scope.props, ...(isObj(properties) ? properties : {}) }, MAX_PROPS - Object.keys(context).length - 5);
+    const record: Props = { name, event_id: uuid(), timestamp: stamp(call['timestamp']), ...who, payload, context };
+    c.submit('event', record, c.o.beforeTrack, c.o.eventSampleRate, who.user_id ?? who.device_id);
+  });
+}
+
+const stamp = (t: unknown): string => (t instanceof Date && !Number.isNaN(t.getTime()) ? t.toISOString() : typeof t === 'number' ? iso(t) : iso());
+
+/** Sends set, setOnce and unset exactly as given, never merged with earlier calls (spec section 5). */
+export function traits(c: Core, user: string | undefined, ops: { $set?: unknown; $set_once?: unknown; $unset?: unknown }, call?: unknown): void {
+  const d = c.d;
+  if (!d) return;
+  const parsed = parseTraits(ops);
+  for (const drop of parsed.drops) c.log.warn(describeDrop(drop), `trait ${drop.code}`);
+  const nulls = [ops.$set, ops.$set_once].flatMap((m) => (isObj(m) ? Object.keys(m).filter((k) => m[k] === null) : []));
+  if (nulls.length) c.log.warn(`null trait values were refused (${nulls.join(', ')}); use unsetTraits to remove a key`);
+  const scope = c.scope();
+  const who = c.actor(scope, isObj(call) ? call : {});
+  if (!who) return d.count('invalid', 'identify');
+  const id = user ?? who.user_id;
+  if (!id && !who.device_id) return c.log.warn('traits need a known user or device; nothing was sent');
+  const record: Props = { ...(who.device_id ? { device_id: who.device_id } : {}), ...(id ? { user_id: id } : {}), timestamp: iso() };
+  if (Object.keys(parsed.set).length) record['$set'] = parsed.set;
+  if (Object.keys(parsed.setOnce).length) record['$set_once'] = parsed.setOnce;
+  if (parsed.unset.length) record['$unset'] = parsed.unset;
+  if (!user && !record['$set'] && !record['$set_once'] && !record['$unset']) return;
+  c.submit('identify', record);
+}
+
+export function identify(c: Core, userId: unknown, set?: unknown, setOnce?: unknown, call?: unknown): void {
+  c.guard('identify', () => {
+    if (!c.d) return;
+    const id = validId(userId);
+    if (!id) {
+      c.log.warn(`identify was given "${str(userId).slice(0, 40)}", which is not a user id; nothing was sent`);
+      return c.d.count('invalid', 'identify');
+    }
+    if (!c.allowed('event')) return;
+    const scope = c.scope();
+    c.setUser(scope, id);
+    if (!c.actor(scope)?.user_id) return;
+    traits(c, id, { $set: set, $set_once: setOnce }, call);
+  });
+}
