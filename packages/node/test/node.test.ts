@@ -190,14 +190,14 @@ describe('the Node transport', () => {
     const proxy = await listen((req, res) => (proxied.push(req.url ?? ''), req.resume().on('end', () => res.writeHead(202).end('{}'))));
     process.env['HTTP_PROXY'] = proxy.url;
     try {
-      const c = sdk.init({ key: 'tsl_sk_test', host: 'http://ingest.invalid', processHandlers: false, contextLines: 0 });
+      const c = sdk.init({ key: 'tsl_sk_test', host: 'http://ingest.invalid', processHandlers: false, contextLines: 0, traces: false });
       sdk.track('via proxy', {}, { userId: 'u1' });
       expect(await c.flush()).toBe(true);
       expect(proxied).toContain('http://ingest.invalid/v1/batch');
       await c.close(0);
       delete (globalThis as { __tasalio_node__?: unknown }).__tasalio_node__;
       process.env['NO_PROXY'] = 'ingest.invalid';
-      const direct = sdk.init({ key: 'tsl_sk_test', host: 'http://ingest.invalid', processHandlers: false, contextLines: 0, requestTimeoutMs: 2000 });
+      const direct = sdk.init({ key: 'tsl_sk_test', host: 'http://ingest.invalid', processHandlers: false, contextLines: 0, traces: false, requestTimeoutMs: 2000 });
       proxied.length = 0;
       sdk.track('direct', {}, { userId: 'u1' });
       expect(await direct.flush()).toBe(false);
@@ -276,4 +276,52 @@ it('context lines come from source files only, never a .env or minified file a s
     ['a.min.js', undefined],
     ['.env', undefined],
   ]);
+});
+
+describe('a failing ingest never reaches the app', () => {
+  const faults: Record<string, (req: http.IncomingMessage, res: http.ServerResponse) => void> = {
+    slow: () => {},
+    '500': (_q, res) => res.writeHead(500).end('{}'),
+    '429': (_q, res) => res.writeHead(429, { 'Retry-After': '60' }).end('{}'),
+    '413': (_q, res) => res.writeHead(413).end(),
+    reset: (req) => req.socket.destroy(),
+    garbage: (req) => req.socket.end('HTTP/1.1 ???\r\n\r\n\u0000ÿ'),
+  };
+  const app = () =>
+    listen((req, res) => {
+      sdk.track('hit', {}, { userId: 'u1' });
+      sdk.logger.info('hit');
+      if (req.url === '/error') {
+        sdk.captureException(new Error('app error'));
+        return void res.writeHead(500).end('no');
+      }
+      res.end('ok');
+    });
+  const drive = async (url: string) => {
+    const statuses: number[] = [];
+    const times: number[] = [];
+    for (let i = 0; i < 40; i++) {
+      const t = performance.now();
+      statuses.push((await fetch(`${url}/${i % 4 ? 'ok' : 'error'}`).then(async (r) => (await r.text(), r.status))));
+      times.push(performance.now() - t);
+    }
+    return { statuses, median: times.sort((a, b) => a - b)[20]! };
+  };
+
+  it.each([['down'], ...Object.keys(faults).map((k) => [k])])('ingest %s: same statuses, latency within 5 ms', async (fault) => {
+    const bare = await app();
+    const before = await drive(bare.url);
+    bare.server.close();
+    const ingest = await listen((req, res) => faults[fault]?.(req, res));
+    const host = fault === 'down' ? 'http://127.0.0.1:9' : ingest.url;
+    const c = sdk.init({ key: 'tsl_sk_test', host, processHandlers: false, contextLines: 0, flushAt: 1, requestTimeoutMs: 10_000 });
+    const withSdk = await app();
+    const after = await drive(withSdk.url);
+    withSdk.server.close();
+    expect(after.statuses).toEqual(before.statuses);
+    expect(after.median).toBeLessThan(before.median + 5);
+    await c.close(300);
+    ingest.server.closeAllConnections();
+    ingest.server.close();
+  });
 });

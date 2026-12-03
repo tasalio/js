@@ -7,7 +7,7 @@ import type { CommonOptions, Integration } from '@tasalio/core/options';
 import { addBreadcrumb, fork, handle, newScope, newTrace, register, setContext, setTag, setTags, setUser, unregister, type Scope, type ScopeHandle, type Trace } from '@tasalio/core/scope';
 import { baggage, fromHeaders, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { validId } from '@tasalio/core/traits';
-import { hex, isObj, now, str, within, type Props } from '@tasalio/core/util';
+import { attempt, hex, isObj, now, str, within, type Props } from '@tasalio/core/util';
 import { VERSION } from './version';
 
 export interface ServerOptions extends CommonOptions {
@@ -139,7 +139,7 @@ export class ServerClient extends Core {
     });
     if (this.o.logs) d.routes.push(otlp('/v1/logs', 'resourceLogs', 'scopeLogs', 'logRecords', 'rejectedLogRecords'));
     if (this.o.traces) d.routes.push(otlp('/v1/traces', 'resourceSpans', 'scopeSpans', 'spans', 'rejectedSpans'));
-    this.ready = remoteConfig(this, (url) => this.fetch(url, { headers: { 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` } })).then(() => undefined);
+    this.ready = remoteConfig(this, async (url) => this.fetch(url, { headers: { 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` } })).then(() => undefined);
     this.start(defaults);
   }
 
@@ -372,14 +372,16 @@ export class ServerClient extends Core {
 export function api(get: () => ServerClient | undefined) {
   const call = <T>(fn: (c: ServerClient) => T, fallback: T): T => {
     const c = get();
-    return c ? fn(c) : fallback;
+    return c ? (c.guard('call', () => fn(c)) ?? fallback) : fallback;
   };
   const on =
     <A extends unknown[]>(fn: (c: ServerClient, s: Scope, ...a: A) => void) =>
     (...a: A) => {
       const c = get();
-      if (c) fn(c, c.scope(), ...a);
+      c?.guard('call', () => fn(c, c.scope(), ...a));
     };
+  /** A callback that is not one is a logged no-op (spec section 21); what the callback throws goes through. */
+  const callable = (fn: unknown, name: string): fn is (...a: never[]) => unknown => typeof fn === 'function' || (get()?.log.warn(`${name} needs a function`), false);
   return {
     track: (name: string, properties?: Record<string, unknown>, options?: { userId?: string; deviceId?: string; sessionId?: string; timestamp?: Date | number }) => call((c) => coreTrack(c, name, properties, options), undefined),
     identify: (userId: string | number, set?: Record<string, unknown> | null, setOnce?: Record<string, unknown> | null, options?: { deviceId?: string }) => call((c) => coreIdentify(c, userId, set, setOnce, options), undefined),
@@ -400,11 +402,13 @@ export function api(get: () => ServerClient | undefined) {
     withTasalio: <H extends Handler>(handler: H): H => wrapFetch(() => get(), handler),
     /** Runs `fn` with a copy of the current scope; returns what `fn` returns, its exception goes through. */
     withScope: <T>(fn: (scope: ScopeHandle) => T): T => {
+      if (!callable(fn, 'withScope')) return undefined as T;
       const c = get();
       return c ? c.withScope((s) => fn(handle(c, s))) : fn(handle(c));
     },
     /** Runs `fn` in a fresh scope for a new request or job. */
     enterScope: <T>(fn: (scope: ScopeHandle) => T): T => {
+      if (!callable(fn, 'enterScope')) return undefined as T;
       const c = get();
       return c ? c.withScope((s) => fn(handle(c, s)), c.fresh()) : fn(handle(c));
     },
@@ -416,12 +420,14 @@ export function api(get: () => ServerClient | undefined) {
         return c.adopt(c.scope(), get);
       }, undefined),
     startSpan: <T>(name: string, fn: () => T, options?: SpanOptions): T => {
+      if (!callable(fn, 'startSpan')) return undefined as T;
       const c = get();
       return c ? c.startSpan(name, fn, options) : fn();
     },
     logger: Object.fromEntries((Object.keys(SEVERITY) as LogLevel[]).map((l) => [l, (message: string, attributes?: Record<string, unknown>) => call((c) => c.log_(l, message, attributes), undefined)])) as Record<LogLevel, (message: string, attributes?: Record<string, unknown>) => void>,
     checkIn: (token: string, status?: 'start' | 'ok' | 'fail' | number, options?: { runId?: string }) => call((c) => c.checkIn(token, status, options), Promise.resolve(false)),
     withHeartbeat: <T>(token: string, fn: () => T | Promise<T>): Promise<T> => {
+      if (!callable(fn, 'withHeartbeat')) return Promise.resolve(undefined as T);
       const c = get();
       return c ? c.withHeartbeat(token, fn) : Promise.resolve(fn());
     },
@@ -438,7 +444,7 @@ type Later = (p: Promise<unknown>) => void;
 /** The platform's `waitUntil`: a handler argument's (Workers, Vercel Edge, Netlify), Supabase's `EdgeRuntime`, or Vercel's request context. */
 export function waitUntil(rest: unknown[] = []): Later | undefined {
   const g = globalThis as { EdgeRuntime?: WaitUntil } & Record<symbol, { get?(): WaitUntil | undefined } | undefined>;
-  const at = [...rest, g.EdgeRuntime, g[Symbol.for('@vercel/request-context')]?.get?.()].find((r): r is WaitUntil => isObj(r) && typeof r['waitUntil'] === 'function');
+  const at = [...rest, g.EdgeRuntime, g[Symbol.for('@vercel/request-context')]?.get?.()].find((r): r is WaitUntil => isObj(r) && attempt(() => typeof r['waitUntil'] === 'function', false));
   return at && ((p) => at.waitUntil!(p));
 }
 
