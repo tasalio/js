@@ -4,7 +4,7 @@ import type { Category, Reply, Route } from '@tasalio/core/dispatcher';
 import { capture, captureMessage as coreMessage, installNoise, type Hint } from '@tasalio/core/errors';
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import type { CommonOptions, Integration } from '@tasalio/core/options';
-import { newTrace, Scope, type Trace } from '@tasalio/core/scope';
+import { addBreadcrumb, fork, handle, newScope, newTrace, register, setContext, setTag, setTags, setUser, unregister, type Scope, type ScopeHandle, type Trace } from '@tasalio/core/scope';
 import { baggage, fromHeaders, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { validId } from '@tasalio/core/traits';
 import { hex, isObj, now, str, within, type Props } from '@tasalio/core/util';
@@ -79,7 +79,7 @@ interface Live {
  * baggage and cookies, logs and spans over OTLP/JSON, and heartbeats.
  */
 export class ServerClient extends Core {
-  readonly global: Scope = new Scope(this);
+  readonly global: Scope = newScope();
   fetch: Fetch;
   private spans = new Map<string, number>();
 
@@ -94,7 +94,7 @@ export class ServerClient extends Core {
     const seed = isObj(this.o['initialScope']) ? this.o['initialScope'] : {};
     this.global.user = validId(seed['userId']);
     this.global.device = validId(seed['deviceId']);
-    if (isObj(seed['tags'])) this.global.setTags(seed['tags']);
+    if (isObj(seed['tags'])) setTags(this, this.global, seed['tags']);
     const d = this.d;
     if (!d) return;
     installNoise(this);
@@ -156,7 +156,7 @@ export class ServerClient extends Core {
   setUser(scope: Scope, user: unknown): void {
     if (user === null || user === undefined) return void (scope.user = undefined);
     const id = validId(isObj(user) ? user['id'] : user);
-    if (!id) return this.log.warn('setUser takes a user id; ignored');
+    if (!id) return this.log.warn('setUser: needs a user id');
     scope.user = id;
   }
 
@@ -170,13 +170,13 @@ export class ServerClient extends Core {
   }
 
   /** Runs `fn` in `scope` (a copy of the current one by default): what it sets stays inside. */
-  withScope<T>(fn: (scope: Scope) => T, scope = this.scope().clone()): T {
+  withScope<T>(fn: (scope: Scope) => T, scope = fork(this.scope())): T {
     return this.als ? this.als.run(scope, () => fn(scope)) : fn(scope);
   }
 
   /** A fresh scope for a request or job: the client's tags and context, nobody's identity. */
   fresh(): Scope {
-    const s = this.global.clone();
+    const s = fork(this.global);
     s.user = s.device = s.session = undefined;
     s.props = {};
     s.crumbs = [];
@@ -234,7 +234,7 @@ export class ServerClient extends Core {
   /** Runs `fn` inside a span that is a child of the current one; returns what `fn` returns. */
   startSpan<T>(name: string, fn: () => T, options: SpanOptions = {}): T {
     const parent = this.scope();
-    const child = parent.clone();
+    const child = fork(parent);
     child.trace = { ...sample(parent.trace, this.o.tracesSampleRate), s: hex(8), p: parent.trace.s };
     const live: Live = { trace: child.trace, name: str(name), kind: options.kind ?? 1, start: now(), attributes: isObj(options.attributes) ? options.attributes : {} };
     const end = (error?: unknown) => {
@@ -361,7 +361,12 @@ export function api(get: () => ServerClient | undefined) {
     const c = get();
     return c ? fn(c) : fallback;
   };
-  const scope = () => get()?.scope();
+  const on =
+    <A extends unknown[]>(fn: (c: ServerClient, s: Scope, ...a: A) => void) =>
+    (...a: A) => {
+      const c = get();
+      if (c) fn(c, c.scope(), ...a);
+    };
   return {
     track: (name: string, properties?: Record<string, unknown>, options?: { userId?: string; deviceId?: string; sessionId?: string; timestamp?: Date | number }) => call((c) => coreTrack(c, name, properties, options), undefined),
     identify: (userId: string | number, set?: Record<string, unknown> | null, setOnce?: Record<string, unknown> | null, options?: { deviceId?: string }) => call((c) => coreIdentify(c, userId, set, setOnce, options), undefined),
@@ -369,26 +374,26 @@ export function api(get: () => ServerClient | undefined) {
     unsetTraits: (userId: string, keys: string[]) => call((c) => c.guard('unsetTraits', () => traits(c, validId(userId), { $unset: keys })), undefined),
     captureException: (error: unknown, hint?: Hint) => call((c) => capture(c, error, hint), ''),
     captureMessage: (message: string, level?: 'fatal' | 'error' | 'warning' | 'info' | Hint, hint?: Hint) => call((c) => coreMessage(c, message, level, hint), ''),
-    setUser: (user: string | number | { id: string | number } | null) => scope()?.setUser(user),
-    setTag: (key: string, value: string | number | boolean) => scope()?.setTag(key, value),
-    setTags: (tags: Record<string, string | number | boolean>) => scope()?.setTags(tags),
-    setContext: (name: string | Record<string, unknown>, context?: Record<string, unknown> | null) => scope()?.setContext(name, context),
-    register: (properties: Record<string, unknown>) => scope()?.register(properties),
-    registerOnce: (properties: Record<string, unknown>) => scope()?.registerOnce(properties),
-    unregister: (key: string) => scope()?.unregister(key),
-    addBreadcrumb: (crumb: { category?: string; message?: string; level?: string; data?: Record<string, unknown> }) => scope()?.addBreadcrumb(crumb),
+    setUser: on(setUser) as (user: string | number | { id: string | number } | null) => void,
+    setTag: on(setTag) as (key: string, value: string | number | boolean) => void,
+    setTags: on(setTags) as (tags: Record<string, string | number | boolean>) => void,
+    setContext: on(setContext) as (name: string | Record<string, unknown>, context?: Record<string, unknown> | null) => void,
+    register: on(register) as (properties: Record<string, unknown>) => void,
+    registerOnce: on((c, s, p: unknown) => register(c, s, p, true)) as (properties: Record<string, unknown>) => void,
+    unregister: on(unregister) as (key: string) => void,
+    addBreadcrumb: on(addBreadcrumb) as (crumb: { category?: string; message?: string; level?: string; data?: Record<string, unknown> }) => void,
     reset: () => call((c) => c.reset(), undefined),
     /** Wraps a fetch-style handler: see the README for Workers, Deno, Bun and Vercel Edge. */
     withTasalio: <H extends Handler>(handler: H): H => wrapFetch(() => get(), handler),
     /** Runs `fn` with a copy of the current scope; returns what `fn` returns, its exception goes through. */
-    withScope: <T>(fn: (scope: Scope) => T): T => {
+    withScope: <T>(fn: (scope: ScopeHandle) => T): T => {
       const c = get();
-      return c ? c.withScope(fn) : fn(new Scope(undefined as never));
+      return c ? c.withScope((s) => fn(handle(c, s))) : fn(handle(c));
     },
     /** Runs `fn` in a fresh scope for a new request or job. */
-    enterScope: <T>(fn: (scope: Scope) => T): T => {
+    enterScope: <T>(fn: (scope: ScopeHandle) => T): T => {
       const c = get();
-      return c ? c.withScope(fn, c.fresh()) : fn(new Scope(undefined as never));
+      return c ? c.withScope((s) => fn(handle(c, s)), c.fresh()) : fn(handle(c));
     },
     /** Applies an incoming request's trace, device and session to the current scope. */
     scopeFromRequest: (req: { headers?: Record<string, string | string[] | undefined> | Headers }) =>

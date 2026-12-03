@@ -16,7 +16,7 @@ export type { Breadcrumb, CommonOptions, Integration, Pattern, TasalioEvents } f
 export type { Log } from '@tasalio/core/log';
 export type { Props } from '@tasalio/core/util';
 export type { Hint } from '@tasalio/core/errors';
-export type { Scope };
+export type { ScopeHandle as Scope } from '@tasalio/core/scope';
 export { ServerClient };
 export { VERSION } from './version';
 

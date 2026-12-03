@@ -200,7 +200,7 @@ export class Dispatcher {
       const result = await this.request(r, chunk);
       if (result === 'split') {
         if (chunk.length === 1) {
-          this.drop(chunk, 'invalid', `a ${r.path} record the server refused as too large`);
+          this.drop(chunk, 'invalid', `${r.path} record, too large`);
           ok = false;
         } else limit = Math.max(1, chunk.length >> 1);
         continue;
@@ -256,7 +256,7 @@ export class Dispatcher {
         this.o.log.debug(`${r.path} answered ${reply.status} (${d.code})`);
         if (d.action === 'degrade' && this.gzip) {
           this.gzip = false;
-          this.o.log.warn('the server could not inflate a compressed request; sending uncompressed from now on');
+          this.o.log.warn('the server refused gzip; sending uncompressed');
           continue;
         }
         if (d.action === 'drop' || d.action === 'degrade') {
@@ -265,20 +265,20 @@ export class Dispatcher {
           const refused = d.code === 'ok' ? rejected(r, entries, reply.body, this.o.log) : entries;
           this.remove(entries);
           for (const e of refused) this.count('invalid', e.c);
-          if (d.code !== 'ok' && entries.length) this.o.log.warn(`the server refused ${entries.length} ${r.path} record(s) (${d.code}); they were dropped`, d.code);
+          if (d.code !== 'ok' && entries.length) this.o.log.warn(`${r.path} refused ${entries.length} record(s) (${d.code})`, d.code);
           return refused.length ? 'failed' : 'ok';
         }
         if (d.action === 'split') return 'split';
         if (d.action === 'shutdown') {
           if (r.otlp) {
-            this.drop(entries, 'invalid', `${r.path} record(s) (${d.code}); logs and traces need the secret key`);
+            this.drop(entries, 'invalid', `${r.path} record(s) (${d.code}): needs the secret key`);
             return 'failed';
           }
           this.stopped = true;
-          if (d.code === 'redirect') this.o.log.error('the ingest host answered with a redirect, which is never followed; nothing more is sent. Point `host` at the ingest address itself');
+          if (d.code === 'redirect') this.o.log.error('ingest answered a redirect; sending stopped. Point `host` at the ingest address');
           else {
-            this.o.log.error(`the key was refused (${d.code}); nothing more is sent`);
-            for (const q of this.routes) this.drop(q.q.slice(), 'send_error', 'queued record(s) after the key was refused');
+            this.o.log.error(`key refused (${d.code}); sending stopped`);
+            for (const q of this.routes) this.drop(q.q.slice(), 'send_error', 'queued record(s)');
           }
           this.o.stopped?.(d.code);
           return 'stop';
@@ -288,7 +288,7 @@ export class Dispatcher {
           this.hold(cats, d.wait, false);
           if (d.billing && !this.billingSaid) {
             this.billingSaid = true;
-            this.o.log.error(`the monthly cap was reached (${d.code}); sending pauses and is retried at most every six hours`);
+            this.o.log.error(`monthly cap reached (${d.code}); retrying every six hours at most`);
           } else this.o.log.debug(`${r.path} held: ${cats.join(', ')} (${d.code})`);
           this.schedule(this.nextIn());
           return 'retry';
@@ -299,7 +299,7 @@ export class Dispatcher {
         for (const e of entries) tries = Math.max(tries, counts ? ++e.tries : e.tries);
         if (tries >= (network ? 3 : 10)) {
           this.clear(r.cats);
-          this.drop(entries, 'send_error', `${r.path} record(s) after ${tries} failed attempts (${d.code})`);
+          this.drop(entries, 'send_error', `${r.path} record(s) after ${tries} tries (${d.code})`);
           return 'failed';
         }
         if (r.otlp && tries < 3) {
@@ -320,14 +320,14 @@ function rejected(r: Route, entries: readonly Entry[], body: unknown, log: Log):
   if (!isObj(body)) return [];
   if (r.otlp) {
     const n = r.otlp.rejected(body);
-    if (n > 0) log.warn(`the server refused ${n} ${r.path} record(s)`, r.path);
+    if (n > 0) log.warn(`${r.path} refused ${n} record(s)`, r.path);
     return entries.slice(0, n);
   }
   for (const key of ['traits_dropped', 'identify_ignored', 'errors']) {
     const list = body[key];
     if (Array.isArray(list) && list.length) log.warn(`${r.path} ${key}: ${JSON.stringify(list).slice(0, 500)}`, key);
   }
-  if (Number(body['suppressed']) > 0) log.debug(`${body['suppressed']} error(s) matched the inbound filter`);
+  if (Number(body['suppressed']) > 0) log.debug(`${body['suppressed']} error(s) filtered by the server`);
   const list = body['errors'];
   if (!Array.isArray(list)) return [];
   const positional = entries.filter((e) => e.c !== 'identify');

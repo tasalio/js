@@ -3,7 +3,7 @@ import { MAX_PROPS } from './limits';
 import { Log } from './log';
 import { clean } from './normalize';
 import { COMMON, patterns, resolve, type CommonOptions, type Integration, type Pattern } from './options';
-import { Scope } from './scope';
+import type { Scope } from './scope';
 import { describeDrop, parseTraits, validId } from './traits';
 import { iso, isObj, sampled, str, uuid, within, type Props } from './util';
 
@@ -82,18 +82,18 @@ export abstract class Core {
     if (!this.o.enabled) return;
     const key = this.o.key;
     if (!key) {
-      this.log.error('no key was given (option `key` or TASALIO_KEY), so nothing is sent');
+      this.log.error('no key (option `key` or TASALIO_KEY): nothing is sent');
       return;
     }
     if (client && /_sk_/.test(key)) {
-      this.log.error('a secret key (tsl_sk_) must never be used in a browser; nothing is sent. Use the public key, tsl_pk_');
+      this.log.error('a secret key (tsl_sk_) in a browser: nothing is sent. Use the public key, tsl_pk_');
       return;
     }
     if (!client && /_pk_/.test(key) && (this.o.logs || this.o.traces)) {
-      this.log.warn('logs and traces need the secret key (tsl_sk_); with a public key only errors and events are sent');
+      this.log.warn('logs and traces need the secret key (tsl_sk_); they are off');
       this.o.logs = this.o.traces = false;
     }
-    if (!/^[a-z0-9:/.\-[\]]+$/i.test(this.o.host) && !this.o.host.startsWith('/')) this.log.warn(`host "${this.o.host}" does not look like an address`);
+    if (!/^[a-z0-9:/.\-[\]]+$/i.test(this.o.host) && !this.o.host.startsWith('/')) this.log.warn(`host "${this.o.host}" is not an address`);
     this.o.host = this.o.host.replace(/\/+$/, '');
     const context = JSON.stringify({ $lib: lib, $lib_version: version, $spec: '1.0.0', $environment: this.o.environment, ...(this.o.release ? { $release: this.o.release } : {}) });
     this.d = new Dispatcher({
@@ -135,7 +135,7 @@ export abstract class Core {
     try {
       return fn();
     } catch (error) {
-      this.log.warn(`${name} failed inside the SDK and was skipped: ${str(error)}`, name);
+      this.log.warn(`${name} failed in the SDK: ${str(error)}`, name);
       return undefined;
     }
   }
@@ -158,8 +158,8 @@ export abstract class Core {
   /** Adds an integration; a second one with the same name is a no-op. */
   use(i: Integration): void {
     this.guard('integration', () => {
-      if (!isObj(i) || typeof i.name !== 'string' || typeof i.setup !== 'function') return this.log.warn('an integration needs a name and a setup function; ignored');
-      if (this.teardowns.has(i.name)) return this.log.debug(`integration ${i.name} is already installed`);
+      if (!isObj(i) || typeof i.name !== 'string' || typeof i.setup !== 'function') return this.log.warn('an integration needs a name and setup');
+      if (this.teardowns.has(i.name)) return this.log.debug(`${i.name} is already installed`);
       this.teardowns.set(i.name, undefined);
       this.teardowns.set(i.name, this.guard(`integration ${i.name}`, () => i.setup(this as never)));
     });
@@ -180,19 +180,19 @@ export abstract class Core {
     }
     const why = this.noise?.(r);
     if (why) {
-      this.log.debug(`dropped an error: ${why}`);
+      this.log.debug(`dropped: ${why}`);
       return d.count('event_processor', category), false;
     }
     if (typeof hook === 'function') {
       try {
         r = hook(r);
       } catch (error) {
-        this.log.warn(`a before-hook threw, so its record was dropped: ${str(error)}`, 'hook threw');
+        this.log.warn(`a before-hook threw, record dropped: ${str(error)}`, 'hook');
         r = null;
       }
       if (r === null || r === undefined) return d.count('before_send', category), false;
       if (!isObj(r)) {
-        this.log.warn('a before-hook returned something that is not a record; dropped', 'hook shape');
+        this.log.warn('a before-hook returned a non-record, dropped', 'hook');
         return d.count('before_send', category), false;
       }
     }
@@ -201,7 +201,7 @@ export abstract class Core {
     try {
       s = JSON.stringify(r);
     } catch (error) {
-      this.log.warn(`a record could not be serialised (${str(error)}) and was dropped`, 'serialise');
+      this.log.warn(`a record could not be serialised, dropped: ${str(error)}`, 'json');
       return d.count('invalid', category), false;
     }
     if (!d.push(category, s)) return false;
@@ -231,7 +231,7 @@ export abstract class Core {
       this.emit('flush');
       const ok = await within(d.flush(), typeof timeoutMs === 'number' && timeoutMs >= 0 ? timeoutMs : this.o.shutdownTimeoutMs, false);
       for (const r of d.routes) for (const e of r.q) d.count('send_error', e.c);
-      if (d.size) this.log.warn(`${d.size} record(s) were still unsent at close`);
+      if (d.size) this.log.warn(`${d.size} record(s) unsent at close`);
       d.stopped = true;
       return ok && !d.size;
     })().catch(() => false));
@@ -250,7 +250,7 @@ export function track(c: Core, name: unknown, properties?: unknown, options?: un
     const d = c.d;
     if (!d || !c.o.events) return;
     if (typeof name !== 'string' || !name || (name.startsWith('$') && !internal)) {
-      c.log.warn(typeof name === 'string' && name ? `event names starting with $ are reserved; "${name}" was not sent` : 'track needs an event name; nothing was sent');
+      c.log.warn(typeof name === 'string' && name ? `"${name}" not sent: $ names are reserved` : 'track needs an event name');
       return d.count('invalid', 'event');
     }
     if (!c.allowed('event')) return;
@@ -258,7 +258,7 @@ export function track(c: Core, name: unknown, properties?: unknown, options?: un
     const call = isObj(options) ? options : {};
     const who = c.actor(scope, call);
     if (!who) {
-      c.log.warn(`"${name}" carried an invalid user or device id and was not sent`);
+      c.log.warn(`"${name}" not sent: invalid user or device id`);
       return d.count('invalid', 'event');
     }
     const context = { ...c.context(scope), ...(scope.route ? { $route: scope.route } : {}) };
@@ -277,12 +277,12 @@ export function traits(c: Core, user: string | undefined, ops: { $set?: unknown;
   const parsed = parseTraits(ops);
   for (const drop of parsed.drops) c.log.warn(describeDrop(drop), `trait ${drop.code}`);
   const nulls = [ops.$set, ops.$set_once].flatMap((m) => (isObj(m) ? Object.keys(m).filter((k) => m[k] === null) : []));
-  if (nulls.length) c.log.warn(`null trait values were refused (${nulls.join(', ')}); use unsetTraits to remove a key`);
+  if (nulls.length) c.log.warn(`null traits refused (${nulls}); use unsetTraits`);
   const scope = c.scope();
   const who = c.actor(scope, isObj(call) ? call : {});
   if (!who) return d.count('invalid', 'identify');
   const id = user ?? who.user_id;
-  if (!id && !who.device_id) return c.log.warn('traits need a known user or device; nothing was sent');
+  if (!id && !who.device_id) return c.log.warn('traits need a known user or device');
   const record: Props = { ...(who.device_id ? { device_id: who.device_id } : {}), ...(id ? { user_id: id } : {}), timestamp: iso() };
   if (Object.keys(parsed.set).length) record['$set'] = parsed.set;
   if (Object.keys(parsed.setOnce).length) record['$set_once'] = parsed.setOnce;
@@ -296,7 +296,7 @@ export function identify(c: Core, userId: unknown, set?: unknown, setOnce?: unkn
     if (!c.d) return;
     const id = validId(userId);
     if (!id) {
-      c.log.warn(`identify was given "${str(userId).slice(0, 40)}", which is not a user id; nothing was sent`);
+      c.log.warn(`identify: "${str(userId).slice(0, 40)}" is not a user id`);
       return c.d.count('invalid', 'identify');
     }
     if (!c.allowed('event')) return;
