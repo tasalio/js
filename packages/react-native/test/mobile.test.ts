@@ -31,7 +31,7 @@ it('Hermes frames point at the bundle; calls before storage is read wait for it'
   const sent = ingest.wire.find((w) => w.endpoint === '/v1/errors')!.value as { exceptions: { stack: { file: string; line: number; col: number; in_app: boolean }[] }[]; context: Record<string, unknown> };
   expect(sent.exceptions[0]!.stack).toEqual([
     { file: 'http://10.0.2.2:8081/index.bundle', line: 120, col: 6, in_app: true, function: 'load' },
-    { file: 'app:///InternalBytecode.js', line: 1, col: 9, in_app: false, function: 'global' },
+    { file: 'app:///node_modules/hermes/InternalBytecode.js', line: 1, col: 9, in_app: false, function: 'global' },
     { file: 'app:///index.android.bundle', line: 1, col: 345678, in_app: true, function: 'onPress' },
   ]);
   expect(sent.context['$route']).toBe('/users/[id]');
@@ -64,4 +64,127 @@ it('without storage it keeps memory and says so once', async () => {
   sdk.track('kept_in_memory');
   expect(warned.filter((m) => m.includes('no storage'))).toHaveLength(1);
   expect(await sdk.flush()).toBe(true);
+});
+
+type Handler = (e: unknown, fatal?: boolean) => void;
+const errorUtils = () => {
+  let current: Handler = () => undefined;
+  const g = globalThis as { ErrorUtils?: unknown };
+  g.ErrorUtils = { getGlobalHandler: () => current, setGlobalHandler: (fn: Handler) => void (current = fn) };
+  return { fire: (e: unknown, fatal?: boolean) => current(e, fatal), set: (fn: Handler) => void (current = fn) };
+};
+
+it('a crash before storage is read is sent once it is, and React Native hears of it after the queue is written', async () => {
+  const eu = errorUtils();
+  const forwarded: unknown[] = [];
+  eu.set((e) => forwarded.push(e));
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  const slow = { ...storage, getItem: async (k: string) => (await gate, storage.getItem(k)) };
+  const writes: string[] = [];
+  const watched = { ...slow, setItem: async (k: string, v: string) => (writes.push(k), storage.setItem(k, v)) };
+  const ingest = new Ingest();
+  sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport }, watched, {}, [sdk.errors()]);
+  const boom = new Error('at startup');
+  eu.fire(boom, true);
+  expect(forwarded).toEqual([]);
+  open();
+  for (let i = 0; i < 50 && !forwarded.length; i++) await new Promise((r) => setTimeout(r, 10));
+  expect(forwarded).toEqual([boom]);
+  expect(writes).toContain('tsl_q');
+  expect(ingest.wire.find((w) => w.endpoint === '/v1/errors')?.value['level']).toBe('fatal');
+});
+
+it('a React 19 render crash that skips ErrorUtils is captured once and passed on once', async () => {
+  errorUtils();
+  const calls: unknown[] = [];
+  const manager = { handleException: (e: unknown) => void calls.push(e) };
+  const ingest = new Ingest();
+  const c = sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport }, storage, {}, [sdk.errors(manager)]);
+  await c.loaded;
+  const boom = new Error('render');
+  manager.handleException(boom, true);
+  for (let i = 0; i < 50 && !calls.length; i++) await new Promise((r) => setTimeout(r, 10));
+  manager.handleException(boom, true);
+  expect(calls).toEqual([boom, boom]);
+  expect(ingest.wire.filter((w) => w.endpoint === '/v1/errors')).toHaveLength(1);
+  await relaunch();
+  expect(manager.handleException).not.toBe(undefined);
+});
+
+it('each cold start is a new session; the device stays', async () => {
+  sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: new Ingest().transport }, storage, {}, []);
+  await sdk.getClient()!.loaded;
+  const [device, session] = [sdk.getDeviceId(), sdk.getSessionId()];
+  await relaunch();
+  sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: new Ingest().transport }, storage, {}, []);
+  await sdk.getClient()!.loaded;
+  expect(sdk.getDeviceId()).toBe(device);
+  expect(sdk.getSessionId()).not.toBe(session);
+});
+
+it('one bundle, one debug id: every bundle frame gets it, iOS frames name main.jsbundle', async () => {
+  const g = globalThis as { _tasalioDebugIds?: Record<string, string> };
+  g._tasalioDebugIds = { 'Error\n    at premodule (address at /var/hashed/abc.hbc:1:1)': 'd-1' };
+  const ingest = new Ingest();
+  const c = sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport }, storage, { $os: 'iOS' }, []);
+  await c.loaded;
+  sdk.captureException(Object.assign(new Error('x'), { stack: 'Error: x\n    at f (address at /data/updates/0a1b.hbc:1:10)' }));
+  await sdk.flush();
+  delete g._tasalioDebugIds;
+  const frame = (ingest.wire[0]!.value as { exceptions: { stack: Record<string, unknown>[] }[] }).exceptions[0]!.stack[0];
+  expect(frame).toMatchObject({ file: 'app:///main.jsbundle', col: 10, debug_id: 'd-1' });
+});
+
+it('React Navigation: the same screen with new params counts, nothing is read before ready', async () => {
+  const ingest = new Ingest();
+  const c = sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport }, storage, {}, []);
+  await c.loaded;
+  let ready = false;
+  let route = { name: 'User', key: 'User-1' };
+  let listener = () => undefined as void;
+  const ref = { isReady: () => ready, getCurrentRoute: () => (ready ? route : (() => { throw new Error('not ready'); })()), addListener: (_: 'state', fn: () => void) => ((listener = fn), () => undefined) };
+  sdk.trackNavigation(ref);
+  ready = true;
+  listener();
+  route = { name: 'User', key: 'User-2' };
+  listener();
+  listener();
+  await sdk.flush();
+  expect(ingest.wire.filter((w) => w.value['name'] === '$screen')).toHaveLength(2);
+});
+
+it('fetch over XMLHttpRequest sends one traceparent and one breadcrumb', async () => {
+  const g = globalThis as Record<string, unknown>;
+  const headers: string[][] = [];
+  class XHR {
+    status = 200;
+    private on: Record<string, () => void> = {};
+    open() {}
+    setRequestHeader(k: string, v: string) {
+      headers.push([k, v]);
+    }
+    addEventListener(t: string, fn: () => void) {
+      this.on[t] = fn;
+    }
+    send() {
+      this.on['loadend']?.();
+    }
+  }
+  const polyfill = Object.assign((url: string) => new Promise((r) => {
+    const x = new (g['XMLHttpRequest'] as typeof XHR)();
+    (x.open as (m: string, u: string) => void)('GET', url);
+    x.send();
+    r({ status: 200, url });
+  }), { polyfill: true });
+  Object.assign(g, { window: g, XMLHttpRequest: XHR, fetch: polyfill });
+  try {
+    const c = sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: new Ingest().transport, tracePropagationTargets: ['api.test'] }, storage, {}, [sdk.network()]);
+    await c.loaded;
+    await (g['fetch'] as typeof polyfill)('https://api.test/y');
+    expect(headers.filter(([k]) => k === 'traceparent')).toHaveLength(1);
+    expect(c.page.crumbs.filter((b) => b.category === 'fetch')).toHaveLength(1);
+  } finally {
+    for (const k of ['window', 'XMLHttpRequest', 'fetch']) delete g[k];
+  }
 });

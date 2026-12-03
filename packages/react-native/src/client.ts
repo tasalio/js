@@ -5,12 +5,12 @@ import { capture, captureMessage as coreMessage, installNoise, type Exception, t
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import type { Breadcrumb, EventName, EventProps, Integration } from '@tasalio/core/options';
 import { onRequest } from '@tasalio/core/patch';
-import { addBreadcrumb as crumb, fork, handle, newTrace, register as reg, setContext as ctx, setTag as tag, setTags as tags, setUser as user, unregister as unreg, type ScopeHandle } from '@tasalio/core/scope';
+import { consoleCrumbs, addBreadcrumb as crumb, fork, handle, newTrace, register as reg, setContext as ctx, setTag as tag, setTags as tags, setUser as user, unregister as unreg, type ScopeHandle } from '@tasalio/core/scope';
 import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { hex, isObj, timer, within, type Props } from '@tasalio/core/util';
 import { VERSION } from './version';
 
-/** Where identity and the unsent queue live: AsyncStorage, an MMKV wrapper, expo-secure-store or your own. */
+/** Where identity and the unsent queue live: AsyncStorage, an MMKV wrapper or your own. */
 export interface Storage {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<unknown>;
@@ -24,7 +24,8 @@ export interface MobileOptions extends DeviceOptions {
   storage?: Storage;
 }
 
-const KEYS = ['tsl_did', 'tsl_ses', 'tsl_uid', 'tsl_props', 'tsl_consent', 'tsl_q'];
+// No `tsl_ses`: each cold start begins a new session (spec section 4.5), so it lives in memory only.
+const KEYS = ['tsl_did', 'tsl_uid', 'tsl_props', 'tsl_consent', 'tsl_q'];
 
 const integration = (name: string, setup: (c: MobileClient) => void | (() => void)): Integration => ({ name, setup: setup as Integration['setup'] });
 
@@ -36,11 +37,14 @@ export class MobileClient extends DeviceClient {
   fetch!: Fetch;
   /** Calls made before storage was read. */
   waiting?: Array<() => void> = [];
+  /** Settles once storage is read and the waiting calls have run. */
+  loaded: Promise<void> = Promise.resolve();
   /** The current screen, on every record's context. */
   screen?: string;
   private mem = new Map<string, string>();
   private disk?: Storage;
   private saving?: ReturnType<typeof setTimeout>;
+  private writing: Promise<unknown> = Promise.resolve();
 
   constructor(options: unknown, storage: Storage | Promise<Storage | undefined> | undefined, private info: Props, defaults: Integration[]) {
     super(options, 'tasalio-react-native', VERSION, true, {}, { ...DEVICE_DEFAULTS, persistence: 'storage' });
@@ -57,7 +61,9 @@ export class MobileClient extends DeviceClient {
       }
     };
     const memory = this.o['persistence'] === 'memory';
-    this.ready = Promise.resolve(memory ? undefined : storage).then((disk) => {
+    // Crash handlers first, before storage is read: a crash at startup is the one most worth having.
+    if (this.o.defaultIntegrations) for (const i of defaults) if (i.name === 'errors') this.use(i);
+    this.loaded = Promise.resolve(memory ? undefined : storage).then((disk) => {
       if (!disk && !memory) this.log.warn('no storage, so identity and unsent records last until the app closes: pass `storage` or install @react-native-async-storage/async-storage');
       this.disk = disk;
       return Promise.all(KEYS.map(read));
@@ -65,32 +71,46 @@ export class MobileClient extends DeviceClient {
       KEYS.forEach((k, i) => typeof values[i] === 'string' && this.mem.set(k, values[i]!));
       this.begin(this.mem.get('tsl_consent') ?? null);
       installNoise(this);
-      this.on('frames', (list) => {
-        for (const e of list as Exception[])
-          for (const f of e.stack) {
-            f.file = /^https?:/.test(f.file) ? f.file.replace(/[?#].*/, '') : `app:///${f.file.split(/[\\/]/).pop()}`;
-            if (/InternalBytecode/.test(f.file)) f.in_app = false;
-          }
-      });
+      this.on('frames', (list) => this.frames(list as Exception[]));
       this.start(defaults);
       for (const fn of this.waiting!.splice(0)) this.guard('a call made before start', fn);
       this.waiting = undefined;
-      return remoteConfig(this, (url) => this.fetch(url, { headers: { 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` } }));
-    }).then(() => undefined, () => undefined);
+    });
+    this.ready = this.loaded
+      .then(() => remoteConfig(this, (url) => this.fetch(url, { headers: { 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` } })))
+      .then(() => undefined, () => undefined);
+  }
+
+  /**
+   * One name per bundle whatever path it ran from (an EAS Update's is hashed), so maps match by release and
+   * path: `app:///main.jsbundle` or `app:///index.android.bundle`; Hermes' own code is not the app's. A
+   * single bundle has a single debug id, which every bundle frame gets.
+   */
+  frames(list: Exception[]): void {
+    const bundle = `app:///${this.info['$os'] === 'iOS' ? 'main.jsbundle' : 'index.android.bundle'}`;
+    const g = globalThis as Props;
+    const ids = new Set(Object.values({ ...(g['_sentryDebugIds'] as Props), ...(g['_tasalioDebugIds'] as Props) }).filter((v) => typeof v === 'string'));
+    const only = ids.size === 1 ? String([...ids][0]).slice(0, 64) : undefined;
+    for (const e of list)
+      for (const f of e.stack) {
+        if (/^https?:/.test(f.file)) f.file = f.file.replace(/[?#].*/, '');
+        else if (/InternalBytecode/.test(f.file)) (f.file = 'app:///node_modules/hermes/InternalBytecode.js'), (f.in_app = false);
+        else (f.file = bundle), only && (f.debug_id = only);
+      }
   }
 
   stores(): { ids: Store; data: Store } {
     const write = (fn: () => Promise<unknown> | undefined) => {
       try {
-        void fn()?.catch(() => undefined);
+        this.writing = fn()?.catch(() => undefined) ?? this.writing;
       } catch {
         // storage gone: this launch keeps it in memory
       }
     };
     const store: Store = {
       get: (k) => this.mem.get(k) ?? null,
-      set: (k, v) => (this.mem.set(k, v), write(() => this.disk?.setItem(k, v))),
-      del: (k) => (this.mem.delete(k), write(() => this.disk?.removeItem(k))),
+      set: (k, v) => (this.mem.set(k, v), KEYS.includes(k) && write(() => this.disk?.setItem(k, v))),
+      del: (k) => (this.mem.delete(k), KEYS.includes(k) && write(() => this.disk?.removeItem(k))),
     };
     return { ids: store, data: store };
   }
@@ -99,7 +119,7 @@ export class MobileClient extends DeviceClient {
     try {
       this.adopt(JSON.parse(this.mem.get('tsl_q') ?? 'null') as Saved | null);
     } catch {
-      // an unreadable queue is dropped
+      // a queue that is not JSON at all is dropped
     }
   }
 
@@ -123,43 +143,86 @@ export class MobileClient extends DeviceClient {
     if (!this.saving) this.saving = timer(() => this.save(), 1000);
   }
 
-  save(): void {
+  /** Writes the unsent queue; settles when storage has it. */
+  save(): Promise<unknown> {
     clearTimeout(this.saving);
     this.saving = undefined;
     const saved = this.saved();
     if (saved) this.s?.data.set('tsl_q', saved);
     else this.s?.data.del('tsl_q');
+    return this.writing;
   }
 }
 
-/** `ErrorUtils` for uncaught errors and Hermes' rejection tracker for unhandled rejections (spec section 7). */
-export const errors = (): Integration =>
+type Handler = (error: unknown, fatal?: boolean) => void;
+/** React Native's `ExceptionsManager`, where React 19 sends render errors no boundary caught, skipping `ErrorUtils`. */
+export type ExceptionsManager = { handleException?: (error: unknown, fatal: boolean) => void };
+
+/**
+ * `ErrorUtils` for uncaught errors, `ExceptionsManager` for React 19's uncaught render errors, and Hermes'
+ * rejection tracker (spec section 7). Installed when `init` runs, before storage is read; what is caught
+ * that early is sent once it is. A crash waits up to 2 s for the queue to be written and sent, then goes
+ * on to React Native's own handler (at once in development, so the red box is not held).
+ */
+export const errors = (manager?: ExceptionsManager | Promise<ExceptionsManager | undefined>): Integration =>
   integration('errors', (c) => {
-    const g = globalThis as { ErrorUtils?: { getGlobalHandler(): (e: unknown, fatal?: boolean) => void; setGlobalHandler(fn: (e: unknown, fatal?: boolean) => void): void }; HermesInternal?: { enablePromiseRejectionTracker?(o: object): void }; __DEV__?: boolean };
+    const g = globalThis as { ErrorUtils?: { getGlobalHandler(): Handler; setGlobalHandler(fn: Handler): void }; HermesInternal?: { hasPromise?(): boolean; enablePromiseRejectionTracker?(o: object): void }; __DEV__?: boolean };
+    const report = (error: unknown, hint: Hint) => {
+      const go = () => void capture(c, error, hint);
+      c.waiting ? c.waiting.push(go) : go();
+    };
+    let crashed = false;
+    const crash = (error: unknown, forward: () => void) => {
+      report(error, { handled: false, mechanism: 'onerror', level: 'fatal' });
+      if (crashed || g.__DEV__) return forward();
+      crashed = true;
+      void within(c.loaded.then(() => Promise.all([c.save(), c.flush()])), 2000, false).then(forward);
+    };
     const eu = g.ErrorUtils;
     const previous = eu?.getGlobalHandler();
-    eu?.setGlobalHandler((error, fatal) => {
-      capture(c, error, { handled: false, mechanism: 'onerror', level: fatal ? 'fatal' : 'error' });
-      if (!fatal) return previous?.(error, fatal);
-      c.save();
-      void within(c.flush(), 2000, false).then(() => previous?.(error, fatal));
-    });
-    g.HermesInternal?.enablePromiseRejectionTracker?.({
-      allRejections: true,
-      onUnhandled: (_id: number, reason: unknown) => {
-        capture(c, reason, { handled: false, mechanism: 'onunhandledrejection' });
-        if (g.__DEV__) console.warn('Possible unhandled promise rejection:', reason);
-      },
-      onHandled: () => undefined,
-    });
-    return () => previous && eu?.setGlobalHandler(previous);
+    const handler: Handler = (error, fatal) => {
+      if (fatal) return crash(error, () => previous?.(error, fatal));
+      report(error, { handled: false, mechanism: 'onerror' });
+      previous?.(error, fatal);
+    };
+    eu?.setGlobalHandler(handler);
+    let em: ExceptionsManager | undefined;
+    let original: ExceptionsManager['handleException'];
+    let ended = false;
+    const wrapped = (error: unknown, fatal: boolean) => (fatal ? crash(error, () => original!.call(em, error, fatal)) : original!.call(em, error, fatal));
+    void Promise.resolve(manager).then((m) => {
+      if (ended || typeof m?.handleException !== 'function') return;
+      em = m;
+      original = m.handleException;
+      m.handleException = wrapped;
+    }, () => undefined);
+    if (g.HermesInternal?.hasPromise?.()) {
+      g.HermesInternal.enablePromiseRejectionTracker?.({
+        allRejections: true,
+        onUnhandled: (_id: number, reason: unknown) => {
+          report(reason, { handled: false, mechanism: 'onunhandledrejection' });
+          if (g.__DEV__) console.warn('Possible unhandled promise rejection:', reason);
+        },
+        onHandled: () => undefined,
+      });
+    }
+    // Put back only what is still ours: another tool may have wrapped it since.
+    return () => {
+      ended = true;
+      if (previous && eu?.getGlobalHandler() === handler) eu.setGlobalHandler(previous);
+      if (em?.handleException === wrapped) em.handleException = original;
+    };
   });
 
-/** Request breadcrumbs, and `traceparent` and `baggage` to `tracePropagationTargets` (none by default), so API traces join. */
+/**
+ * Request breadcrumbs, and `traceparent` and `baggage` to `tracePropagationTargets` (none by default), so API
+ * traces join. React Native's fetch runs over XMLHttpRequest, so each request is seen once; Metro's own
+ * development requests are left out.
+ */
 export const network = (): Integration =>
   integration('network', (c) =>
     onRequest((req) => {
-      if (req.url.startsWith(c.o.host)) return;
+      if (req.url.startsWith(c.o.host) || /:8081\//.test(req.url)) return;
       const url = req.url.split(/[?#]/)[0];
       const ids = c.actor();
       return {
@@ -168,6 +231,9 @@ export const network = (): Integration =>
       };
     }),
   );
+
+/** Console lines as breadcrumbs, bounded, for the next error. */
+export const breadcrumbs = (): Integration => integration('breadcrumbs', (c) => consoleCrumbs(c));
 
 const G = globalThis as { __tasalio_rn__?: MobileClient };
 let warned = false;
@@ -205,7 +271,6 @@ export function track<N extends EventName>(name: N, properties?: EventProps<N>):
 export function screen(name: string, properties?: Record<string, unknown>): void {
   when((c) => {
     if (typeof name !== 'string' || !name) return c.log.warn('screen needs a name; nothing was sent');
-    if (name === c.screen) return;
     crumb(c, c.page, { category: 'navigation', data: { from: c.screen, to: name } });
     c.screen = c.page.route = name;
     c.page.trace = sample(newTrace(), c.o.tracesSampleRate);
@@ -268,11 +333,22 @@ export const getDeviceId = (): string | undefined => get()?.actor().device_id;
 export const getSessionId = (): string | undefined => get()?.actor().session_id;
 export const getReplayId = (): undefined => undefined;
 
-/** Screens from a React Navigation container ref: `trackNavigation(navigationRef)` once it is ready. */
-export function trackNavigation(ref: { getCurrentRoute(): { name: string } | undefined; addListener(event: 'state', fn: () => void): () => void }): () => void {
+/**
+ * Screens from a React Navigation container ref: `trackNavigation(navigationRef)`. A screen per route, so
+ * the same screen with other params counts again; nothing is read before the container is ready.
+ */
+export function trackNavigation(ref: { isReady?(): boolean; getCurrentRoute(): { name: string; key?: string } | undefined; addListener(event: 'state', fn: () => void): () => void }): () => void {
+  let last: string | undefined;
   const send = () => {
-    const name = ref.getCurrentRoute()?.name;
-    if (name) screen(name);
+    try {
+      if (ref.isReady?.() === false) return;
+      const route = ref.getCurrentRoute();
+      if (!route?.name || (route.key ?? route.name) === last) return;
+      last = route.key ?? route.name;
+      screen(route.name);
+    } catch {
+      // a container that is not ready yet sends its first screen on its first state change
+    }
   };
   send();
   return ref.addListener('state', send);
