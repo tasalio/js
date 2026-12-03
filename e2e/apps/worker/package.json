@@ -1,0 +1,7 @@
+{
+  "name": "e2e-worker",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@tasalio/node": "workspace:*" },
+  "devDependencies": { "wrangler": "^4.170.0" }
+}

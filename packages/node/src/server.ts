@@ -90,7 +90,7 @@ export class ServerClient extends Core {
     lib = 'tasalio-node',
   ) {
     super(withEnv(options), lib, VERSION, false, SCHEMA, { flushAt: 100 });
-    this.fetch = (this.o.transport as Fetch | undefined) ?? (globalThis.fetch as Fetch);
+    this.fetch = (this.o.transport as Fetch | undefined) ?? (globalThis.fetch.bind(globalThis) as Fetch);
     const seed = isObj(this.o['initialScope']) ? this.o['initialScope'] : {};
     this.global.user = validId(seed['userId']);
     this.global.device = validId(seed['deviceId']);

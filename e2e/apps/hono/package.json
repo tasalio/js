@@ -1,0 +1,6 @@
+{
+  "name": "e2e-hono",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@hono/node-server": "^2.1.11", "@tasalio/node": "workspace:*", "hono": "^4.13.23" }
+}

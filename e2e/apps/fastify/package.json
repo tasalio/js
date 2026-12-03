@@ -1,0 +1,6 @@
+{
+  "name": "e2e-fastify",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@tasalio/node": "workspace:*", "fastify": "^5.12.8" }
+}

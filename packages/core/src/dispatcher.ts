@@ -62,6 +62,8 @@ export class Dispatcher {
   private wakeAt = 0;
   private reportTimer: ReturnType<typeof setTimeout> | undefined;
   private gzip = true;
+  /** One drain at a time. Workers turn this off: a drain chained onto another request's never runs. */
+  serial = true;
   private billingSaid = false;
   stopped = false;
   inflight = new Set<Entry>();
@@ -160,7 +162,7 @@ export class Dispatcher {
   /** Every record queued when this is called was accepted. Serialised: one drain at a time. */
   flush(): Promise<boolean> {
     const run = (): Promise<boolean> => this.drain().catch(() => false);
-    const p = this.chain ? this.chain.then(run, run) : run();
+    const p = this.chain && this.serial ? this.chain.then(run, run) : run();
     this.chain = p;
     void p.finally(() => {
       if (this.chain === p) this.chain = null;
