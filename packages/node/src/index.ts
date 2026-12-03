@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import http from 'node:http';
+import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
 import type { Category } from '@tasalio/core/dispatcher';
 import type { Exception } from '@tasalio/core/errors';
 import { capture } from '@tasalio/core/errors';
@@ -9,7 +11,7 @@ import { MAX_AGE_MS } from '@tasalio/core/limits';
 import type { Integration } from '@tasalio/core/options';
 import type { Scope } from '@tasalio/core/scope';
 import { now, str, within } from '@tasalio/core/util';
-import { api, ServerClient, type ServerOptions } from './server';
+import { api, ServerClient, waitUntil, type ServerOptions } from './server';
 
 export type { ServerOptions as NodeOptions, SpanOptions, LogLevel } from './server';
 export type { Breadcrumb, CommonOptions, Integration, Pattern, TasalioEvents } from '@tasalio/core/options';
@@ -39,7 +41,7 @@ export interface Options extends ServerOptions {
   contextLines?: number;
 }
 
-/** Incoming requests get their own scope and a SERVER span; outgoing `fetch` gets a CLIENT span and, to targets, the trace. */
+/** Incoming requests get their own scope and a SERVER span; outgoing `fetch`, `http` and `https` requests a CLIENT span and, to targets, the trace. */
 export const httpIntegration = (): Integration => ({
   name: 'http',
   setup: ((c: ServerClient) => {
@@ -64,7 +66,7 @@ export const httpIntegration = (): Integration => ({
       let next = init;
       try {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-        out = url.startsWith(c.o.host) ? undefined : c.outgoing(url);
+        out = url.startsWith(c.o.host) ? undefined : c.outgoing(url, (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase());
         if (out?.headers) {
           const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
           for (const [k, v] of Object.entries(out.headers)) headers.set(k, k === 'baggage' && headers.get(k) ? `${headers.get(k)},${v}` : v);
@@ -78,12 +80,44 @@ export const httpIntegration = (): Integration => ({
       return p;
     } as typeof globalThis.fetch;
     c.fetch = c.o.transport ? c.fetch : fetch.bind(globalThis);
+    const off = [http, https].map((m) => outgoing(c, m));
+    syncBuiltinESMExports();
     return () => {
       proto.emit = emit;
       globalThis.fetch = fetch;
+      off.forEach((f) => f());
+      syncBuiltinESMExports();
     };
   }) as Integration['setup'],
 });
+
+type Client = Pick<typeof http, 'request' | 'get'>;
+
+/** A CLIENT span for each `http.request` and `http.get` (and `https`), with the trace to targets. */
+function outgoing(c: ServerClient, m: Client): () => void {
+  const { request, get } = m;
+  m.request = function (this: unknown) {
+    // eslint-disable-next-line prefer-rest-params
+    const req = request.apply(this, arguments as never) as http.ClientRequest;
+    if (G.__tasalio_node__ === c)
+      c.guard('http', () => {
+        const url = `${req.protocol}//${req.getHeader('host') ?? req.host}${req.path}`;
+        if (url.startsWith(c.o.host)) return;
+        const out = c.outgoing(url, req.method);
+        for (const [k, v] of Object.entries(out.headers ?? {})) req.setHeader(k, k === 'baggage' && req.getHeader(k) ? `${req.getHeader(k)},${v}` : v);
+        let done = (status: number) => ((done = () => {}), out.done(status));
+        req.once('response', (res) => done(res.statusCode ?? 0)).once('error', () => done(0));
+      });
+    return req;
+  } as typeof request;
+  m.get = function (this: unknown) {
+    // eslint-disable-next-line prefer-rest-params
+    const req = m.request.apply(this, arguments as never);
+    req.end();
+    return req;
+  } as typeof get;
+  return () => Object.assign(m, { request, get });
+}
 
 /** Uncaught exceptions and unhandled rejections are reported, flushed, then handled as Node would without us. */
 export const processIntegration = (): Integration => ({
@@ -230,9 +264,8 @@ export async function flushIfServerless(context?: { waitUntil?(p: Promise<unknow
   const c = G.__tasalio_node__;
   if (!c) return;
   const p = within(c.flush(), timeoutMs, false);
-  const vercel = (globalThis as Record<symbol, { get?(): { waitUntil?(p: Promise<unknown>): void } } | undefined>)[Symbol.for('@vercel/request-context')]?.get?.();
-  const waitUntil = context?.waitUntil ? context.waitUntil.bind(context) : vercel?.waitUntil?.bind(vercel);
-  if (waitUntil) return waitUntil(p);
+  const later = waitUntil([context]);
+  if (later) return later(p);
   if (['AWS_LAMBDA_FUNCTION_NAME', 'VERCEL', 'NETLIFY', 'K_SERVICE', 'FUNCTIONS_WORKER_RUNTIME'].some((k) => process.env[k])) await p;
 }
 
