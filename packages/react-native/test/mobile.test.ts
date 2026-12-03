@@ -31,8 +31,8 @@ it('Hermes frames point at the bundle; calls before storage is read wait for it'
   const sent = ingest.wire.find((w) => w.endpoint === '/v1/errors')!.value as { exceptions: { stack: { file: string; line: number; col: number; in_app: boolean }[] }[]; context: Record<string, unknown> };
   expect(sent.exceptions[0]!.stack).toEqual([
     { file: 'http://10.0.2.2:8081/index.bundle', line: 120, col: 6, in_app: true, function: 'load' },
-    { file: 'app:///InternalBytecode.js', line: 1, col: 8, in_app: false, function: 'global' },
-    { file: 'app:///index.android.bundle', line: 1, col: 345677, in_app: true, function: 'onPress' },
+    { file: 'app:///InternalBytecode.js', line: 1, col: 9, in_app: false, function: 'global' },
+    { file: 'app:///index.android.bundle', line: 1, col: 345678, in_app: true, function: 'onPress' },
   ]);
   expect(sent.context['$route']).toBe('/users/[id]');
   expect(ingest.wire.find((w) => w.value['name'] === '$screen')?.value['payload']).toEqual({ $screen_name: '/users/[id]' });

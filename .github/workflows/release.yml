@@ -25,7 +25,7 @@ jobs:
           cache: pnpm
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright install --with-deps chromium firefox webkit
       - run: pnpm typecheck && pnpm build && pnpm test && pnpm size && pnpm attw
       - uses: changesets/action@v1
         with:
