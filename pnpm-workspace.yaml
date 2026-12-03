@@ -5,7 +5,7 @@ allowBuilds:
   esbuild: true
   workerd: true
   sharp: true
-  protobufjs: set this to true or false
+  protobufjs: false
 minimumReleaseAgeExclude:
   - '@opentelemetry/api-config@0.302.0'
   - '@opentelemetry/context-async-hooks@3.1.2'
