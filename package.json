@@ -4,21 +4,24 @@
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@12.3.4",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "pnpm -r --filter './packages/*' build",
     "test": "vitest run",
     "typecheck": "pnpm -r --filter './packages/*' typecheck",
     "size": "node scripts/size.mjs",
-    "attw": "pnpm -r --filter './packages/*' --filter '!@tasalio/core' exec attw --pack . --profile node16",
+    "attw": "pnpm -r --filter './packages/*' --filter '!@tasalio/core' exec attw --pack . --profile node16 --exclude-entrypoints tasalio.min.js tasalio-replay.min.js package.json",
     "e2e": "node e2e/run.mjs"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
     "@changesets/cli": "^3.1.0",
     "@types/node": "^24.0.0",
+    "@vitest/browser-playwright": "5.1.2",
     "esbuild": "^0.28.2",
-    "happy-dom": "^21.0.4",
+    "playwright": "1.65.2",
     "tsup": "^9.0.0",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"

@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest';
+import { decide, held, retryAfter } from '../packages/core/src/decide';
+import { parseStack } from '../packages/core/src/errors';
+import * as L from '../packages/core/src/limits';
+import { parseTraits } from '../packages/core/src/traits';
+import { fnv } from '../packages/core/src/util';
+import blocked from '../spec/contracts/blocked-ids.json';
+import filter from '../spec/contracts/inbound-filter.json';
+import limits from '../spec/contracts/limits.json';
+import traitNames from '../spec/contracts/reserved-traits.json';
+import responses from '../spec/fixtures/responses.json';
+import sampling from '../spec/fixtures/sampling.json';
+import stacks from '../spec/fixtures/stacks.json';
+import traits from '../spec/fixtures/traits.json';
+
+type Case = Record<string, unknown>;
+
+describe('responses.json', () => {
+  for (const c of responses.cases as Case[]) {
+    it(String(c['name']), () => {
+      const h = (c['headers'] ?? {}) as Record<string, string>;
+      const get = (k: string) => Object.entries(h).find(([x]) => x.toLowerCase() === k)?.[1];
+      const at = Date.now();
+      const ra = get('retry-after')?.replace(/<<now\+(\d+)s as HTTP-date>>/, (_, s) => new Date(at + Number(s) * 1000).toUTCString());
+      const d = decide(Number(c['status']), c['body'], retryAfter(ra, at), get('x-ratelimit-categories') ?? '');
+      expect(d.action).toBe(c['action']);
+      if (typeof c['wait'] === 'number') expect(Math.abs(d.wait - (c['wait'] as number))).toBeLessThanOrEqual(1);
+      if (c['wait'] === 'escalating') expect(d.wait).toBe(0);
+      if (c['categories']) {
+        const own = c['endpoint'] === '/v1/errors' ? ['error'] : ['event', 'identify'];
+        expect(held(own, d.categories)).toEqual(c['categories']);
+      }
+      if (c['billing'] !== undefined) expect(!!d.billing).toBe(c['billing']);
+    });
+  }
+});
+
+describe('stacks.json', () => {
+  for (const c of stacks.cases as Case[]) it(String(c['name']), () => expect(parseStack(c['stack'])).toEqual(c['frames']));
+});
+
+describe('traits.json', () => {
+  for (const c of traits.cases as Case[]) {
+    it(String(c['name']), () => {
+      const expand = (v: unknown): unknown =>
+        typeof v === 'string'
+          ? v.replace(/<<(\d+) (.)( quoted)?>>/g, (_, n, ch, q) => (q ? JSON.stringify(ch.repeat(Number(n))) : ch.repeat(Number(n))))
+          : Array.isArray(v) ? v.map(expand) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, expand(x)])) : v;
+      const out = parseTraits(expand(c['in']) as never);
+      const json = (m: Record<string, unknown>) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, JSON.stringify(v)]));
+      const want = expand(c['out']) as { set: object; setOnce: object; unset: string[]; drops: object[] };
+      expect({ set: json(out.set), setOnce: json(out.setOnce), unset: out.unset }).toEqual({ set: want.set, setOnce: want.setOnce, unset: want.unset });
+      expect(out.drops).toEqual(expect.arrayContaining(want.drops));
+      expect(out.drops.length).toBe(want.drops.length);
+    });
+  }
+});
+
+describe('sampling.json', () => {
+  for (const c of sampling.cases) it(c.unit, () => expect(fnv(c.unit)).toBeCloseTo(c.hash, 12));
+});
+
+describe('contracts', () => {
+  it('limits match the server', () => {
+    const b = limits.batch;
+    const e = limits.errors;
+    const t = limits.traits;
+    expect([L.MAX_BODY_BYTES, L.MAX_BATCH_ITEMS, L.MAX_PROPS, L.MAX_STRING, L.MAX_DEPTH]).toEqual([limits.request.maxBodyBytes, b.maxItems, b.maxPropertiesPerEvent, b.maxStringBytes, b.maxNestingDepth]);
+    expect([L.MAX_ERROR_ITEMS, L.MAX_EXCEPTIONS, L.MAX_FRAMES, L.MAX_TYPE, L.MAX_MESSAGE, L.MAX_STACK_RAW, L.MAX_FRAME_STRING, L.MAX_BREADCRUMBS, L.MAX_TAGS, L.MAX_TAG_KEY, L.MAX_TAG_VALUE]).toEqual([
+      e.maxItems, e.maxExceptions, e.maxFrames, e.maxTypeBytes, e.maxMessageBytes, e.maxStackRawBytes, e.maxFrameStringBytes, e.maxBreadcrumbs, e.maxTags, e.maxTagKeyBytes, e.maxTagValueBytes,
+    ]);
+    expect([L.MAX_TRAIT_VALUE, L.MAX_TRAIT_KEY, L.MAX_TRAITS]).toEqual([t.maxValueBytes, t.maxKeyBytes, t.maxKeysPerRequest]);
+  });
+  it('names and noise match the server', () => {
+    expect(L.BLOCKED_IDS).toEqual(blocked.blocked);
+    expect(L.RESERVED_TRAITS).toEqual(traitNames.canonical);
+    expect(L.TRAIT_ALIASES).toEqual(traitNames.aliases);
+    expect(L.DENY_MESSAGES).toEqual(filter.denyMessageSubstrings);
+    expect(L.NON_APP_SCHEMES).toEqual(filter.nonAppFrameSchemes);
+    expect(L.BROWSER_NOISE.map(String)).toEqual(filter.browserNoisePatterns);
+  });
+});
