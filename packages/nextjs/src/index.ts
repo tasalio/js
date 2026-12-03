@@ -1,20 +1,45 @@
 import type { NodeOptions } from '@tasalio/node';
 
-type NextConfig = Record<string, unknown> & { rewrites?: () => Promise<unknown> | unknown };
+type Compile = (metadata: { distDir: string; projectDir: string }) => Promise<void>;
+type NextConfig = Record<string, unknown> & { rewrites?: () => Promise<unknown> | unknown; compiler?: Record<string, unknown> & { runAfterProductionCompile?: Compile } };
 
 export interface TasalioNextOptions {
   /** Serve ingest from your own domain under this path (`/t`), past ad blockers. Set the browser's `host` to it. */
   tunnelRoute?: string;
   /** Ingest address the tunnel forwards to. Default `https://in.tasalio.com`. */
   host?: string;
-  /** Build browser source maps for upload with `tasalio sourcemaps`. Default `true`. */
+  /** Browser source maps and debug ids in client and server chunks, uploaded by `@tasalio/cli` after the build. Default `true`. */
   sourceMaps?: boolean;
+  /** The release the maps are filed under. Detected from the platform when unset. */
+  release?: string;
+  /** Fail the build when stamping or uploading fails. Default `false`, or `TASALIO_STRICT`. */
+  strict?: boolean;
+  /** Delete client source maps once they are uploaded, so they are not served. Default `true`. */
+  deleteSourcemapsAfterUpload?: boolean;
+}
+
+function afterCompile(previous: Compile | undefined, { release, strict, deleteSourcemapsAfterUpload }: TasalioNextOptions): Compile {
+  return async (metadata) => {
+    await previous?.(metadata);
+    let cli: { tasalioNext(options: object): Compile };
+    try {
+      cli = globalThis.process.getBuiltinModule('module').createRequire(`${metadata.projectDir}/package.json`)('@tasalio/cli/next');
+    } catch {
+      const message = '[tasalio] @tasalio/cli could not be loaded from this app, so no debug ids were stamped and no source maps uploaded. Install it with `npm i -D @tasalio/cli`';
+      if (strict) throw new Error(message);
+      return console.warn(message);
+    }
+    await cli.tasalioNext({ release, strict, deleteSourcemapsAfterUpload })(metadata);
+  };
 }
 
 /** `export default withTasalio(nextConfig)` in next.config. */
 export function withTasalio<T extends NextConfig>(config: T = {} as T, options: TasalioNextOptions = {}): T {
   const out: NextConfig = { ...config };
-  if (options.sourceMaps !== false && out['productionBrowserSourceMaps'] === undefined) out['productionBrowserSourceMaps'] = true;
+  if (options.sourceMaps !== false) {
+    if (out['productionBrowserSourceMaps'] === undefined) out['productionBrowserSourceMaps'] = true;
+    out.compiler = { ...config.compiler, runAfterProductionCompile: afterCompile(config.compiler?.runAfterProductionCompile, options) };
+  }
   const tunnel = options.tunnelRoute?.replace(/\/+$/, '');
   if (tunnel) {
     const host = (options.host ?? process.env['TASALIO_HOST'] ?? 'https://in.tasalio.com').replace(/\/+$/, '');
@@ -28,13 +53,14 @@ export function withTasalio<T extends NextConfig>(config: T = {} as T, options: 
   return out as T;
 }
 
+const sdk = async () => (process.env['NEXT_RUNTIME'] === 'edge' ? await import('@tasalio/node/edge') : await import('@tasalio/node'));
+
 /**
  * `export { register, onRequestError } from '@tasalio/nextjs'` in instrumentation.ts. Starts the Node
  * or edge client for the runtime Next is in, with `TASALIO_KEY` from the environment.
  */
 export async function register(options: NodeOptions = {}): Promise<void> {
-  if (process.env['NEXT_RUNTIME'] === 'nodejs') (await import('@tasalio/node')).init(options);
-  else if (process.env['NEXT_RUNTIME'] === 'edge') (await import('@tasalio/node/edge')).init(options);
+  if (process.env['NEXT_RUNTIME'] === 'nodejs' || process.env['NEXT_RUNTIME'] === 'edge') (await sdk()).init(options);
 }
 
 interface RequestInfo {
@@ -48,19 +74,22 @@ interface ErrorContext {
   routeType: string;
 }
 
-/** Next's own hook for errors in server components, route handlers, server actions and middleware. Skips redirects and notFound(). */
+const CONTROL_FLOW = /^(NEXT_REDIRECT|NEXT_NOT_FOUND|NEXT_HTTP_ERROR_FALLBACK|DYNAMIC_SERVER_USAGE|BAILOUT_TO_CLIENT_SIDE_RENDERING|NEXT_PRERENDER_INTERRUPTED|HANGING_PROMISE_REJECTION|NEXT_STATIC_GEN_BAILOUT)/;
+const POSTPONE = Symbol.for('react.postpone');
+
+/** Next's own hook for errors in server components, route handlers, server actions, middleware and the Pages Router. Skips redirects, `notFound()` and rendering bailouts. */
 export async function onRequestError(error: unknown, request: RequestInfo, context: ErrorContext): Promise<void> {
   const digest = String((error as { digest?: unknown })?.digest ?? '');
-  if (/^NEXT_(REDIRECT|NOT_FOUND|HTTP_ERROR_FALLBACK)/.test(digest)) return;
-  const sdk = process.env['NEXT_RUNTIME'] === 'edge' ? await import('@tasalio/node/edge') : await import('@tasalio/node');
-  const c = sdk.getClient();
+  if (CONTROL_FLOW.test(digest) || (error as { $$typeof?: unknown })?.$$typeof === POSTPONE) return;
+  const s = await sdk();
+  const c = s.getClient();
   if (!c) return;
   c.withScope((scope) => {
     c.adopt(scope, (n) => request.headers[n], { method: request.method, url: request.path.split('?')[0] });
     scope.route = context.routePath;
-    sdk.captureException(error, { handled: false, mechanism: 'framework', tags: { 'next.router': context.routerKind, 'next.route_type': context.routeType } });
+    s.captureException(error, { handled: false, mechanism: 'framework', tags: { 'next.router': context.routerKind, 'next.route_type': context.routeType } });
   }, c.fresh());
-  await sdk.flush(2000);
+  await s.flush(2000);
 }
 
 /** For `@vercel/otel`: `new OTLPHttpJsonTraceExporter(tasalioExporter())` sends Next's own spans to Tasalio. */
