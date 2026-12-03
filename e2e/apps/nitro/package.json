@@ -1,0 +1,9 @@
+{
+  "name": "e2e-nitro",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@tasalio/nuxt": "workspace:*",
+    "nitropack": "^2.14.0"
+  }
+}
