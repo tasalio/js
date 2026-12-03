@@ -45,3 +45,5 @@ minimumReleaseAgeExclude:
   - '@expo/metro-runtime@58.0.18'
   - expo-router@58.0.34
   - expo-server@58.1.1
+  - '@sveltejs/vite-plugin-svelte@7.3.3'
+  - svelte@5.60.0
