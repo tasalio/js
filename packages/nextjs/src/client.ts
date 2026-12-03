@@ -8,7 +8,7 @@ export * from '@tasalio/browser';
  * App Router navigations are page views on their own.
  */
 export function init(options: BrowserOptions = {}) {
-  return browserInit({ key: process.env['NEXT_PUBLIC_TASALIO_KEY'], ...options });
+  return browserInit({ key: process.env.NEXT_PUBLIC_TASALIO_KEY, ...options });
 }
 
 /** In error.tsx and global-error.tsx: `useReportError(error)`. */
