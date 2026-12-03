@@ -1,0 +1,25 @@
+# @tasalio/astro
+
+Tasalio for Astro 5+: page views, errors and events on every page, islands included, and server errors, spans and logs for on-demand routes. MIT.
+
+```sh
+npm i @tasalio/astro
+```
+
+```js
+// astro.config.mjs (PUBLIC_TASALIO_KEY = the public key; TASALIO_KEY = the secret key, for on-demand routes)
+import tasalio from '@tasalio/astro';
+export default defineConfig({ integrations: [tasalio()] });
+```
+
+```ts
+// in islands and client scripts
+import { track, identify, reset } from '@tasalio/astro/client';
+// in endpoints and server code
+import { logger, startSpan, captureException } from '@tasalio/astro';
+```
+
+- Every page gets the browser SDK. Options passed to `tasalio({ ... })` must be plain JSON, since they are written into the page script.
+- With an adapter, each on-demand request runs in its own scope, joined to the visitor and trace of the page that called it, its span named by the route pattern (`GET /users/[id]`), and what it throws reported (not 4xx).
+- Page views of on-demand pages carry the route pattern as `$route`. A prerendered page has no server at request time, so its page view carries only its path.
+- The server side runs on Node (the node adapter, or Vercel and Netlify functions); edge adapters are not covered.
