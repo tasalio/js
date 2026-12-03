@@ -43,7 +43,8 @@ export function parseStack(stack: unknown): Frame[] {
     const fn = (m[1] ?? '').trim();
     const frame: Frame = { file: cut(file, MAX_FRAME_STRING), line: Number(m[3] ?? 0), in_app: !NOT_APP.test(file) };
     if (fn && fn !== '<anonymous>') frame.function = cut(fn, MAX_FRAME_STRING);
-    if (m[4] !== undefined) frame.col = Math.max(0, Number(m[4]) - 1);
+    // Hermes bytecode frames (`address at`) already count columns from 0.
+    if (m[4] !== undefined) frame.col = Math.max(0, Number(m[4]) - (raw.includes('address at ') ? 0 : 1));
     frames.push(frame);
     if (frames.length >= MAX_FRAMES * 4) break;
   }

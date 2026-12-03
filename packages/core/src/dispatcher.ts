@@ -57,6 +57,10 @@ export class Dispatcher {
   private counts = new Map<string, number>();
   private until = new Map<string, number>();
   private strikes = new Map<string, number>();
+  /** Holds the server asked for (429), which coming back online does not lift. */
+  private firm = new Map<string, number>();
+  /** Whether ingest has answered at all: until it has, a blocked endpoint backs off ever longer. */
+  private answered = false;
   private chain: Promise<boolean> | null = null;
   private wake: ReturnType<typeof setTimeout> | undefined;
   private wakeAt = 0;
@@ -146,11 +150,14 @@ export class Dispatcher {
     for (const c of cats) {
       this.until.delete(c);
       this.strikes.delete(c);
+      this.firm.delete(c);
     }
   }
 
+  /** Back online: retry now, except where the server asked to wait (spec section 15.1). */
   online(): void {
-    this.until.clear();
+    const t = now();
+    for (const c of [...this.until.keys()]) if (!((this.firm.get(c) ?? 0) > t)) this.until.delete(c);
     this.strikes.clear();
     this.schedule(0);
   }
@@ -261,6 +268,7 @@ export class Dispatcher {
       const built = this.body(r, entries);
       for (;;) {
         const reply = await this.o.send(r.path, built.body, this.gzip);
+        if (reply.status) this.answered = true;
         const d = r.otlp ? r.otlp.decide(reply) : decide(reply.status, reply.body, reply.retryAfter, reply.categories);
         this.o.log.debug(`${r.path} answered ${reply.status} (${d.code})`);
         if (d.action === 'degrade' && this.gzip) {
@@ -295,6 +303,7 @@ export class Dispatcher {
         if (d.action === 'hold') {
           const cats = held(r.cats, d.categories);
           this.hold(cats, d.wait, false);
+          for (const c of cats) this.firm.set(c, this.until.get(c)!);
           if (d.billing && !this.billingSaid) {
             this.billingSaid = true;
             this.o.log.error(`monthly cap reached (${d.code}); retrying every six hours at most`);
@@ -307,7 +316,7 @@ export class Dispatcher {
         let tries = 0;
         for (const e of entries) tries = Math.max(tries, counts ? ++e.tries : e.tries);
         if (tries >= (network ? 3 : 10)) {
-          this.clear(r.cats);
+          if (!network || this.answered) this.clear(r.cats);
           this.drop(entries, 'send_error', `${r.path} record(s) after ${tries} tries (${d.code})`);
           return 'failed';
         }

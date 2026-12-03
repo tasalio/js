@@ -37,12 +37,19 @@ export async function post(fetch: Fetch, url: string, init: RequestInit, timeout
   }
 }
 
-/** gzip through CompressionStream, in browsers, Node 18+ and edge runtimes alike; `null` where it is missing or fails. */
+/**
+ * gzip through CompressionStream, in browsers, Node 18+ and edge runtimes alike; `null` where it is missing
+ * or fails. Safari's `Blob.stream()` can fail where a `Response` body does not, and output is checked for
+ * the gzip header, since a broken stream has produced garbage without an error.
+ */
 export async function gzip(text: string): Promise<Uint8Array<ArrayBuffer> | null> {
-  try {
-    const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
-  } catch {
-    return null;
+  for (const source of [() => new Blob([text]).stream(), () => new Response(text).body!]) {
+    try {
+      const out = new Uint8Array(await new Response(source().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+      if (out[0] === 0x1f && out[1] === 0x8b) return out;
+    } catch {
+      // the next source, or none
+    }
   }
+  return null;
 }

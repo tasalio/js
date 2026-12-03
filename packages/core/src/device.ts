@@ -5,7 +5,7 @@ import type { CommonOptions } from './options';
 import { newScope, newTrace, type Scope } from './scope';
 import { sample } from './trace';
 import { validId } from './traits';
-import { isObj, now, uuid } from './util';
+import { isObj, now, uuid, type Props } from './util';
 
 export type Consent = 'granted' | 'pending' | 'denied';
 
@@ -42,8 +42,14 @@ export abstract class DeviceClient extends Core {
   replayId?: string;
   /** Where this client's unsent queue is persisted. */
   qkey = 'tsl_q';
+  /** The stored consent and user as last read, so a change made by another tab shows. */
+  was: { consent?: string | null; user?: string | null } = {};
 
   abstract stores(): { ids: Store; data: Store };
+  /** A stored value read without opening storage, where other tabs can change it; `undefined` where none can. */
+  peek(_key: string): string | null | undefined {
+    return undefined;
+  }
   /** Adopts a queue persisted by an earlier run. */
   restore(): void {}
 
@@ -57,9 +63,10 @@ export abstract class DeviceClient extends Core {
   adopt(slot: Saved | null): void {
     const d = this.d;
     if (!d) return;
-    for (const [c, s] of slot?.q ?? []) {
-      const t = Date.parse(/"timestamp":"([^"]+)"/.exec(s)?.[1] ?? '');
-      if (!(t < now() - MAX_AGE_MS)) d.push(c, s);
+    for (const x of Array.isArray(slot?.q) ? slot.q : []) {
+      if (!Array.isArray(x) || typeof x[1] !== 'string') continue;
+      const t = Date.parse(/"timestamp":"([^"]+)"/.exec(x[1])?.[1] ?? '');
+      if (!(t < now() - MAX_AGE_MS)) d.push(x[0], x[1]);
     }
     if (d.size) d.schedule(0);
   }
@@ -68,6 +75,7 @@ export abstract class DeviceClient extends Core {
   begin(stored: string | null): void {
     const given = this.o['consent'];
     this.consent = stored === '0' ? 'denied' : stored !== '1' && (given === 'pending' || given === 'denied') ? given : 'granted';
+    this.was.consent = stored;
     this.page.trace = sample(newTrace(), this.o.tracesSampleRate);
     this.open();
   }
@@ -80,13 +88,36 @@ export abstract class DeviceClient extends Core {
   open(): void {
     if (!this.identified || this.s) return;
     this.s = this.stores();
-    this.user = validId(this.s.data.get('tsl_uid'));
+    this.user = validId((this.was.user = this.s.data.get('tsl_uid')));
+    this.props(this.page.props);
+    this.restore();
+  }
+
+  /** Registered properties as stored, for a page shown again or changed by another tab. */
+  props(base: Props = {}): void {
     try {
-      Object.assign(this.page.props, JSON.parse(this.s.data.get('tsl_props') ?? '{}'));
+      if (this.s) this.page.props = { ...base, ...JSON.parse(this.s.data.get('tsl_props') ?? '{}') };
     } catch {
       // unreadable registered properties start empty
     }
-    this.restore();
+  }
+
+  /** Another tab's opt-in, opt-out or logout applies here before anything is sent (spec sections 6.3 and 17). */
+  sync(): void {
+    const consent = this.peek('tsl_consent');
+    if (consent !== undefined && consent !== this.was.consent) {
+      this.was.consent = consent;
+      const next = consent === '0' ? 'denied' : consent === '1' ? 'granted' : undefined;
+      if (next && next !== this.consent) {
+        this.consent = next;
+        if (next === 'granted') this.open();
+        else this.s = this.user = undefined;
+        this.emit('consent', next);
+      }
+    }
+    if (!this.s) return;
+    const user = this.s.data.get('tsl_uid');
+    if (user !== this.was.user) this.user = validId((this.was.user = user));
   }
 
   scope(): Scope {
@@ -108,13 +139,14 @@ export abstract class DeviceClient extends Core {
     const t = now();
     const [id, start = 0, last = 0] = (s.ids.get('tsl_ses') ?? '').split('.').map((v, i) => (i ? Number(v) : v)) as [string, number, number];
     const alive = id && t - last < (this.o['sessionTimeoutMs'] as number) && t - start < (this.o['sessionMaxMs'] as number) && t >= last - 1000;
-    if (alive && (!touch || t - last < 1000)) return id;
+    if (alive && (!touch || t - last < 5000)) return id;
     const sid = alive ? id : uuid();
     s.ids.set('tsl_ses', `${sid}.${alive ? start : t}.${t}`);
     return sid;
   }
 
   actor(): Actor {
+    this.sync();
     if (!this.identified) return {};
     const out: Actor = {};
     const device = this.device();
@@ -126,6 +158,7 @@ export abstract class DeviceClient extends Core {
   }
 
   allowed(kind: 'event' | 'error'): boolean {
+    this.sync();
     const never = this.o['cookielessMode'] === 'never' && this.consent !== 'granted';
     return kind === 'error' ? !(never && this.consent === 'denied') : !never;
   }
@@ -138,6 +171,7 @@ export abstract class DeviceClient extends Core {
     if (this.user && this.user !== id) this.log.warn(`"${id}" after "${this.user}" on one device: the first wins. Call reset() on logout`);
     this.user = id;
     this.s?.data.set('tsl_uid', id);
+    this.was.user = this.s?.data.get('tsl_uid');
   }
 
   /** Logout (spec section 6.3): a new device, no user, session, properties, tags or breadcrumbs. Consent stays. */
@@ -149,6 +183,7 @@ export abstract class DeviceClient extends Core {
       this.s.data.del('tsl_props');
       this.s.ids.del('tsl_ses');
       this.s.ids.set('tsl_did', uuid());
+      this.was.user = this.s.data.get('tsl_uid');
     }
     this.emit('reset');
   }
@@ -168,5 +203,6 @@ export function setConsent(c: DeviceClient, consent: Consent): void {
     c.s = c.user = undefined;
   }
   if (c.o['cookielessMode'] !== 'always') (c.s ?? c.stores()).ids.set('tsl_consent', consent === 'granted' ? '1' : '0');
+  c.was.consent = c.peek('tsl_consent');
   c.emit('consent', consent);
 }

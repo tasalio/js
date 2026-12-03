@@ -10,8 +10,46 @@ export type RequestHook = (req: Outgoing) => { headers?: Record<string, string>;
 
 const requestHooks: RequestHook[] = [];
 const navigateHooks: Array<() => void> = [];
+const consoleHooks: Array<(level: string, args: unknown[]) => void> = [];
 let patched = false;
 let historyPatched = false;
+let consolePatched = false;
+
+const each = <A extends unknown[]>(hooks: Array<(...a: A) => void>, ...a: A) => {
+  for (const fn of hooks.slice()) {
+    try {
+      fn(...a);
+    } catch {
+      // one hook never stops the others, nor what it watches
+    }
+  }
+};
+
+const G = globalThis as unknown as Record<string, unknown>;
+const isNative = (f: unknown): boolean => typeof f === 'function' && /\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(f));
+
+/**
+ * The platform's own `name`, from before zone.js wrapped it, so the SDK's timers, observers and sends
+ * never start Angular change detection (Datadog and Sentry do the same).
+ */
+export const unzoned = <T>(name: string): T => (G[`__zone_symbol__${name}`] ?? G[name]) as T;
+
+/** The browser's own `fetch`, past a wrapper an ad blocker or the app put on it (one that adds headers forces a preflight). */
+export function nativeFetch(): typeof fetch {
+  const own = unzoned<typeof fetch>('fetch');
+  if (isNative(own) || typeof document === 'undefined') return own.bind(globalThis);
+  try {
+    const frame = document.createElement('iframe');
+    frame.hidden = true;
+    document.documentElement.append(frame);
+    const fn = (frame.contentWindow as unknown as Record<string, unknown> | null)?.['fetch'];
+    frame.remove();
+    if (isNative(fn)) return (fn as typeof fetch).bind(globalThis);
+  } catch {
+    // no DOM to borrow from: the page's fetch it is
+  }
+  return own.bind(globalThis);
+}
 
 function run(req: Outgoing): { headers: Record<string, string>; done: Array<(status: number, ms: number) => void> } {
   const headers: Record<string, string> = {};
@@ -42,7 +80,8 @@ function patch(): void {
   if (patched) return;
   patched = true;
   const original = window.fetch;
-  if (typeof original === 'function') {
+  // A polyfill over XMLHttpRequest (React Native's) is covered by the XMLHttpRequest wrapper below.
+  if (typeof original === 'function' && !(original as { polyfill?: boolean }).polyfill) {
     try {
       window.fetch = function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
         let extra: ReturnType<typeof run> | undefined;
@@ -74,7 +113,7 @@ function patch(): void {
     }
   }
   const proto = typeof XMLHttpRequest === 'function' ? XMLHttpRequest.prototype : undefined;
-  if (!proto) return;
+  if (!proto || typeof proto.open !== 'function' || typeof proto.send !== 'function') return;
   const open = proto.open;
   const send = proto.send;
   const info = new WeakMap<XMLHttpRequest, Outgoing>();
@@ -117,20 +156,17 @@ export function onRequest(hook: RequestHook): () => void {
 /** Calls `fn` after every pushState, replaceState and popstate. */
 export function onNavigate(fn: () => void): () => void {
   navigateHooks.push(fn);
-  const fire = () => navigateHooks.slice().forEach((f) => f());
+  const fire = () => each(navigateHooks);
   if (!historyPatched) {
     historyPatched = true;
     for (const name of ['pushState', 'replaceState'] as const) {
       const original = history[name];
+      if (typeof original !== 'function') continue;
       try {
         history[name] = function (this: History) {
           // eslint-disable-next-line prefer-rest-params
           const out = original.apply(this, arguments as never);
-          try {
-            fire();
-          } catch {
-            // listeners never break navigation
-          }
+          fire();
           return out;
         };
       } catch {
@@ -140,4 +176,28 @@ export function onNavigate(fn: () => void): () => void {
     addEventListener('popstate', fire);
   }
   return () => void navigateHooks.splice(navigateHooks.indexOf(fn) >>> 0, 1);
+}
+
+/**
+ * Calls `fn` with each console line. The wrapper stays for the page's life and is never put back, so a
+ * wrapper another tool added after ours keeps working; with no hooks left it only passes through.
+ */
+export function onConsole(fn: (level: string, args: unknown[]) => void): () => void {
+  consoleHooks.push(fn);
+  if (!consolePatched && typeof console === 'object') {
+    consolePatched = true;
+    for (const level of ['debug', 'info', 'log', 'warn', 'error'] as const) {
+      const original = console[level];
+      if (typeof original !== 'function') continue;
+      try {
+        console[level] = function (this: unknown, ...args: unknown[]) {
+          each(consoleHooks, level, args);
+          return original.apply(this, args);
+        };
+      } catch {
+        // a frozen console stays as it is
+      }
+    }
+  }
+  return () => void consoleHooks.splice(consoleHooks.indexOf(fn) >>> 0, 1);
 }
