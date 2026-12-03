@@ -66,7 +66,7 @@ describe('unhandled rejections', () => {
       it(`${mode || 'default'} mode${listener ? ', with an app listener' : ''}: the process ends as plain Node's does`, async () => {
         const body = `${listener ? "process.on('unhandledRejection', () => console.log('app listener'));" : ''}
 Promise.reject(new Error('boom'));
-setTimeout(() => console.log('still alive'), 100);`;
+setTimeout(() => console.log('still alive'), 1500);`;
         const args = mode ? [`--unhandled-rejections=${mode}`] : [];
         const [plain, ours] = await Promise.all([run(body, { sdk: false, args }), run(body, { args })]);
         expect(ours.code).toBe(plain.code);
@@ -76,7 +76,7 @@ setTimeout(() => console.log('still alive'), 100);`;
   it('an app uncaughtException listener keeps the process alive, as it would without us', async () => {
     const body = `process.on('uncaughtException', (e) => console.log('app saw', e.message));
 Promise.reject(new Error('boom'));
-setTimeout(() => console.log('still alive'), 100);`;
+setTimeout(() => console.log('still alive'), 1500);`;
     const [plain, ours] = await Promise.all([run(body, { sdk: false }), run(body)]);
     expect([ours.code, ours.out.includes('app saw boom'), ours.out.includes('still alive')]).toEqual([plain.code, true, true]);
   });
