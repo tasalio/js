@@ -1,0 +1,137 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const node = vi.hoisted(() => {
+  const scope = { user: 'u1', device: 'd1', session: 's1', route: undefined as string | undefined };
+  const client = { d: {}, o: { key: 'tsl_sk_x', host: 'https://in.example', service: 'shop' }, scope: () => scope, fresh: () => scope, adopt: vi.fn(), withScope: (fn: (s: typeof scope) => void) => fn(scope) };
+  return { scope, client, init: vi.fn(() => client), getClient: vi.fn(() => client), captureException: vi.fn(), flush: vi.fn(async () => true) };
+});
+vi.mock('@tasalio/node', () => node);
+vi.mock('@tasalio/node/edge', () => node);
+
+const otel = vi.hoisted(() => ({ registerOTel: vi.fn(), OTLPHttpJsonTraceExporter: vi.fn(function (this: { config: unknown }, config: unknown) { this.config = config; }) }));
+vi.mock('@vercel/otel', () => otel);
+
+const browser = vi.hoisted(() => ({ getClient: vi.fn(() => ({})), page: vi.fn(), captureException: vi.fn(), init: vi.fn() }));
+vi.mock('@tasalio/browser', () => browser);
+
+import { onRequestError, register, withTasalio } from '../src/index';
+import { register as registerOtel } from '../src/otel';
+import { onRouterTransitionStart, reportPagesError } from '../src/client';
+
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+function app(cli?: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'tsl-next-'));
+  writeFileSync(join(dir, 'package.json'), '{"name":"app"}');
+  if (cli) {
+    const pkg = join(dir, 'node_modules/@tasalio/cli');
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, 'package.json'), '{"name":"@tasalio/cli","exports":{"./next":"./next.cjs"}}');
+    writeFileSync(join(pkg, 'next.cjs'), cli);
+  }
+  return dir;
+}
+
+describe('withTasalio', () => {
+  it('runs the app hook, then the CLI with the options it takes', async () => {
+    const order: string[] = [];
+    (globalThis as Record<string, unknown>)['__order'] = order;
+    const dir = app('exports.tasalioNext = (o) => async (m) => { __order.push("cli:" + JSON.stringify(o) + m.distDir) }');
+    const config = withTasalio({ compiler: { runAfterProductionCompile: async () => void order.push('app') } }, { release: 'r1', strict: true, host: 'h' });
+    expect(config['productionBrowserSourceMaps']).toBe(true);
+    await config.compiler!.runAfterProductionCompile!({ distDir: '.next', projectDir: dir });
+    expect(order).toEqual(['app', 'cli:{"release":"r1","strict":true}.next']);
+  });
+
+  it('warns and lets the build finish without the CLI; strict fails it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const dir = app();
+    await withTasalio({}).compiler!.runAfterProductionCompile!({ distDir: '.next', projectDir: dir });
+    expect(warn).toHaveBeenCalledOnce();
+    await expect(withTasalio({}, { strict: true }).compiler!.runAfterProductionCompile!({ distDir: '.next', projectDir: dir })).rejects.toThrow('@tasalio/cli');
+  });
+
+  it('leaves maps and the hook off with sourceMaps: false', () => {
+    const config = withTasalio({}, { sourceMaps: false });
+    expect(config['productionBrowserSourceMaps']).toBeUndefined();
+    expect(config.compiler).toBeUndefined();
+  });
+});
+
+describe('onRequestError', () => {
+  const ctx = { routerKind: 'Pages Router', routePath: '/posts/[id]', routeType: 'render' };
+  const req = { path: '/posts/1?x=1', method: 'GET', headers: {} };
+
+  it.each(['NEXT_REDIRECT;replace;/login;307;', 'NEXT_HTTP_ERROR_FALLBACK;404', 'NEXT_NOT_FOUND', 'DYNAMIC_SERVER_USAGE', 'BAILOUT_TO_CLIENT_SIDE_RENDERING', 'NEXT_PRERENDER_INTERRUPTED', 'HANGING_PROMISE_REJECTION'])('skips %s', async (digest) => {
+    await onRequestError(Object.assign(new Error('x'), { digest }), req, ctx);
+    expect(node.captureException).not.toHaveBeenCalled();
+  });
+
+  it('skips a postpone', async () => {
+    await onRequestError({ $$typeof: Symbol.for('react.postpone') }, req, ctx);
+    expect(node.captureException).not.toHaveBeenCalled();
+  });
+
+  it('reports a real error with its route, then flushes', async () => {
+    await onRequestError(new Error('boom'), req, ctx);
+    expect(node.scope.route).toBe('/posts/[id]');
+    expect(node.client.adopt).toHaveBeenCalledWith(node.scope, expect.any(Function), { method: 'GET', url: '/posts/1' });
+    expect(node.captureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ handled: false, tags: { 'next.router': 'Pages Router', 'next.route_type': 'render' } }));
+    expect(node.flush).toHaveBeenCalled();
+  });
+});
+
+describe('register', () => {
+  it('starts the client only inside Next', async () => {
+    await register();
+    expect(node.init).not.toHaveBeenCalled();
+    vi.stubEnv('NEXT_RUNTIME', 'nodejs');
+    await register({ release: 'r' });
+    expect(node.init).toHaveBeenCalledWith({ release: 'r' });
+  });
+
+  it('on @vercel/otel, exports Next spans to Tasalio with our own tracer off', async () => {
+    vi.stubEnv('NEXT_RUNTIME', 'edge');
+    await registerOtel({ release: 'r' });
+    expect(node.init).toHaveBeenCalledWith({ release: 'r', traces: false });
+    const config = otel.registerOTel.mock.calls[0]![0] as { serviceName: string; traceExporter: { config: unknown }; spanProcessors: [string, { onStart(s: unknown): void }] };
+    expect(config.serviceName).toBe('shop');
+    expect(config.traceExporter.config).toEqual({ url: 'https://in.example/v1/traces', headers: { 'X-Tasalio-Key': 'tsl_sk_x' } });
+    const span = { setAttributes: vi.fn() };
+    config.spanProcessors[1].onStart(span);
+    expect(span.setAttributes).toHaveBeenCalledWith({ 'user.id': 'u1', 'device.id': 'd1', 'tasalio.device_id': 'd1', 'session.id': 's1' });
+  });
+});
+
+describe('client', () => {
+  it('sends one page view once the address bar shows the new page', () => {
+    const frames: Array<() => void> = [];
+    const location = { href: 'https://shop.example/', pathname: '/' };
+    vi.stubGlobal('location', location);
+    vi.stubGlobal('requestAnimationFrame', (fn: () => void) => frames.push(fn));
+    onRouterTransitionStart('/a');
+    onRouterTransitionStart('/b');
+    expect(browser.page).not.toHaveBeenCalled();
+    location.pathname = '/b';
+    frames.splice(0).forEach((f) => f());
+    expect(browser.page).toHaveBeenCalledOnce();
+  });
+
+  it('reports what the browser rendered _error for, not 404s or the server', () => {
+    vi.stubGlobal('window', {});
+    reportPagesError({ err: null });
+    reportPagesError({ err: Object.assign(new Error('gone'), { statusCode: 404 }) });
+    reportPagesError({ err: new Error('server'), res: {} });
+    expect(browser.captureException).not.toHaveBeenCalled();
+    const err = new Error('client');
+    reportPagesError({ err });
+    expect(browser.captureException).toHaveBeenCalledWith(err, { handled: false, mechanism: 'framework', tags: undefined });
+  });
+});
