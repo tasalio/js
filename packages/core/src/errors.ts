@@ -128,6 +128,25 @@ export interface Hint extends CallOptions {
 
 const LEVELS = ['fatal', 'error', 'warning', 'info'];
 
+/**
+ * React's component stack becomes the error's `cause`, a frame list like any other, so source maps apply
+ * to it and an error with no stack of its own (Android render errors) still has one. A cause already set stays.
+ */
+export function withComponents(error: unknown, info?: { componentStack?: string | null }): unknown {
+  const stack = info?.componentStack;
+  if (stack && error instanceof Error && error.cause === undefined) {
+    const components = new Error(error.message);
+    components.name = `React ErrorBoundary ${error.name}`;
+    components.stack = stack;
+    try {
+      error.cause = components;
+    } catch {
+      // a frozen error is sent as it is
+    }
+  }
+  return error;
+}
+
 /** Builds and submits an error record; returns its `event_id`, or '' when dropped. */
 export function capture(c: Core, error: unknown, hint: Hint = {}, message?: string): string {
   return (

@@ -1,6 +1,7 @@
 import { MAX_BREADCRUMBS, MAX_TAGS } from './limits';
 import { clean, FILTERED, sensitive, tagValue } from './normalize';
 import type { Breadcrumb } from './options';
+import { onConsole } from './patch';
 import { hex, iso, isObj, str, type Props } from './util';
 import type { Core } from './client';
 
@@ -93,6 +94,24 @@ export const addBreadcrumb = /* @__PURE__ */ op('addBreadcrumb', (c, s, crumb: u
   if (s.crumbs.length > MAX_BREADCRUMBS) s.crumbs.splice(0, s.crumbs.length - MAX_BREADCRUMBS);
   c.emit('breadcrumb', b);
 });
+
+/** A console line as text, bounded: a large object costs a few hundred bytes of work, not a full `JSON.stringify`. */
+export function line(args: unknown[], redact: readonly string[]): string {
+  let out = '';
+  for (const a of args) {
+    if (out.length > 1024) break;
+    const v = typeof a === 'string' ? a : a instanceof Error ? `${a.name}: ${a.message}` : typeof a === 'object' && a ? JSON.stringify(clean({ a }, { redact, depth: 3, string: 200 })['a']) : str(a);
+    out += (out ? ' ' : '') + v;
+  }
+  return out;
+}
+
+/** Console lines as breadcrumbs on the client's page scope, except the SDK's own. Returns the stop. */
+export const consoleCrumbs = (c: Core & { page: Scope }): (() => void) =>
+  onConsole((level, args) => {
+    if (typeof args[0] === 'string' && args[0].startsWith('[tasalio]')) return;
+    addBreadcrumb(c, c.page, { category: 'console', level: level === 'warn' ? 'warning' : level === 'log' ? 'info' : level, message: line(args, c.redact) });
+  });
 
 export const setUser = /* @__PURE__ */ op('setUser', (c, s, user: unknown) => c.setUser(s, user));
 

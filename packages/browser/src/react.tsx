@@ -1,25 +1,7 @@
 import { Component, createElement, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { captureException, getClient, init, type BrowserOptions } from '@tasalio/browser';
 import * as api from '@tasalio/browser';
-
-/**
- * The component stack becomes the error's `cause`, a frame list like any other, so source maps apply to it.
- * An error that already has a cause keeps it.
- */
-function withComponents(error: unknown, info?: { componentStack?: string | null }): unknown {
-  const stack = info?.componentStack;
-  if (stack && error instanceof Error && error.cause === undefined) {
-    const components = new Error(error.message);
-    components.name = `React ErrorBoundary ${error.name}`;
-    components.stack = stack;
-    try {
-      error.cause = components;
-    } catch {
-      // a frozen error is sent as it is
-    }
-  }
-  return error;
-}
+import { withComponents } from '@tasalio/core/errors';
 
 /**
  * For `createRoot(el, { onUncaughtError: reactErrorHandler(), onCaughtError: reactErrorHandler() })`.

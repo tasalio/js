@@ -104,6 +104,7 @@ export abstract class Core {
       context,
       online: () => this.online(),
       changed: () => this.queueChanged(),
+      sentAt: client,
     });
     // A client queue is persisted in the app's own storage, which it shares with the app.
     if (client) this.d.maxBytes = 1 << 20;
