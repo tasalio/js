@@ -50,10 +50,15 @@ export const httpIntegration = (): Integration => ({
     proto.emit = function (this: unknown, event: unknown, req?: http.IncomingMessage, res?: http.ServerResponse) {
       if (event !== 'request' || !req || !res || G.__tasalio_node__ !== c || c.closed) return emit.apply(this, arguments as never);
       return c.request({ method: req.method ?? 'GET', url: req.url ?? '/', headers: (n) => req.headers[n] }, (finish) => {
-        const done = () => {
-          const r = req as { route?: { path?: unknown }; baseUrl?: string };
-          finish(res.statusCode, typeof r.route?.path === 'string' ? `${r.baseUrl ?? ''}${r.route.path}` : undefined);
-        };
+        // Express matches the route after this point, so the scope reads it when a record is built.
+        const r = req as { route?: { path?: unknown }; baseUrl?: string };
+        let own: string | undefined;
+        Object.defineProperty(c.scope(), 'route', {
+          enumerable: true,
+          get: () => own ?? (typeof r.route?.path === 'string' ? `${r.baseUrl ?? ''}${r.route.path}` : undefined),
+          set: (v: string | undefined) => void (own = v),
+        });
+        const done = () => finish(res.statusCode);
         res.once('finish', done);
         res.once('close', done);
         return emit.apply(this, arguments as never);
