@@ -1,0 +1,261 @@
+import { record as rrweb } from '@rrweb/record';
+import { fnv, isObj, uuid, type Props } from '@tasalio/core/util';
+import type { BrowserClient } from './client';
+import type { ReplaySettings } from './replay';
+import { VERSION } from './version';
+
+type Mode = 'buffer' | 'session';
+type Event = { type: number; timestamp: number; data?: Props };
+
+const STATE = 'tsl_replay';
+const PARKED = 'tsl_replay_buffer';
+const strip = (href: string) => href.split(/[?#]/)[0]!.slice(0, 2048);
+const at = (line: string) => Number(/"timestamp":(\d+)/.exec(line)?.[1] ?? Date.now());
+const ss = {
+  get: (k: string) => {
+    try {
+      return JSON.parse(sessionStorage.getItem(k) ?? 'null') as Props | null;
+    } catch {
+      return null;
+    }
+  },
+  set: (k: string, v: unknown) => {
+    try {
+      if (v === undefined) sessionStorage.removeItem(k);
+      else sessionStorage.setItem(k, JSON.stringify(v));
+    } catch {
+      // a full or missing sessionStorage costs the buffer across loads, nothing else
+    }
+  },
+};
+
+/** Records with rrweb and sends a segment every 5 seconds or at 1 MiB (api.md section 19). Returns the stop. */
+export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): () => void {
+  const session = c.actor().session_id!;
+  const saved = ss.get(STATE);
+  const resumed = saved?.['s'] === session;
+  let mode: Mode | null = resumed ? (saved['m'] as Mode) : sampled ? 'session' : 'buffer';
+  let id = resumed ? String(saved['id']) : uuid();
+  let seq = resumed ? Number(saved['seq']) : 0;
+  let started = resumed ? Number(saved['t']) : Date.now();
+  const errorAllowed = sampled || fnv(`${session}:replay-error`) < o.errorRate;
+  let lines: string[] = [];
+  let bytes = 0;
+  let unsent = 0;
+  let n = { clicks: 0, keypresses: 0, errors: 0, rage_clicks: 0, dead_clicks: 0, active_ms: 0 };
+  let urls: string[] = [];
+  let lastInput = 0;
+  let lastActive = 0;
+  let paused = false;
+  let excluded = false;
+  let stopRecording: (() => void) | undefined;
+  let sending = Promise.resolve();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const offs: Array<() => void> = [];
+
+  const save = () => ss.set(STATE, mode && { s: session, id, seq, t: started, m: mode });
+  const url = (href: string) => {
+    const u = strip(href);
+    if (urls[urls.length - 1] !== u && urls.length < 25) urls.push(u);
+  };
+  const clear = () => {
+    lines = [];
+    bytes = 0;
+    urls = [];
+    n = { clicks: 0, keypresses: 0, errors: 0, rage_clicks: 0, dead_clicks: 0, active_ms: 0 };
+  };
+  const custom = (tag: string, payload: Props) => {
+    if (stopRecording && !paused && !excluded) c.guard('replay', () => rrweb.addCustomEvent(tag, payload));
+  };
+  const blocked = () => {
+    const p = location.pathname.toLowerCase();
+    return o.excluded.some((g) => g.test(p)) || (o.included.length > 0 && !o.included.some((g) => g.test(p)));
+  };
+
+  const emit = (e: Event, checkout?: boolean) => {
+    if (!mode || excluded) return;
+    if (mode === 'buffer' && checkout && e.type === 4) clear();
+    const source = e.type === 3 ? e.data?.['source'] : undefined;
+    if (source === 2 || source === 3 || source === 5 || source === 6) {
+      if (paused) {
+        paused = false;
+        lastInput = e.timestamp;
+        rrweb.takeFullSnapshot(true);
+        return;
+      }
+      n.active_ms += Math.min(5000, Math.max(0, e.timestamp - Math.max(lastActive, e.timestamp - 5000)));
+      lastActive = e.timestamp;
+      lastInput = e.timestamp;
+      if (source === 2 && e.data?.['type'] === 2) n.clicks++;
+      if (source === 5) n.keypresses++;
+    } else if (mode === 'session' && lastInput && e.timestamp - lastInput > 300_000) paused = true;
+    if (paused) return;
+    if (source === 0) {
+      const d = e.data!;
+      const count = ['adds', 'removes', 'texts', 'attributes'].reduce((s, k) => s + ((d[k] as unknown[] | undefined)?.length ?? 0), 0);
+      if (count > 10_000) return stop('more than 10,000 DOM changes at once');
+    }
+    if (e.type === 4 && typeof e.data?.['href'] === 'string') url((e.data['href'] = strip(e.data['href'])));
+    lastInput ||= e.timestamp;
+    const line = JSON.stringify(e);
+    lines.push(line);
+    bytes += line.length;
+    unsent += line.length;
+    if (mode === 'buffer' && bytes > 20 << 20) clear();
+    if (unsent > 20 << 20) return stop('more than 20 MiB not yet sent');
+    if (mode === 'session' && bytes >= 1 << 20) void flush();
+  };
+
+  const flush = (force = false): Promise<void> => {
+    if (mode !== 'session' || !lines.length) return sending;
+    const ids = c.actor();
+    if (!c.identified || !ids.session_id) {
+      drop();
+      return sending;
+    }
+    const first = at(lines[0]!);
+    const last = at(lines[lines.length - 1]!);
+    if (seq === 0 && !force && Date.now() - started < o.minimumMs) return sending;
+    const meta = {
+      replay_id: id,
+      seq,
+      session_id: session,
+      device_id: ids.device_id,
+      user_id: ids.user_id,
+      replay_started_at: started,
+      started_at: first,
+      ended_at: Math.max(first, last),
+      release: c.o.release || undefined,
+      environment: c.o.environment,
+      urls,
+      ...n,
+      lib: 'tasalio-browser',
+      lib_version: VERSION,
+    };
+    const text = lines.join('\n');
+    const size = bytes;
+    clear();
+    seq++;
+    save();
+    sending = sending.then(async () => {
+      const zipped = await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
+      const body = new Blob([JSON.stringify(meta), '\n', zipped], { type: 'text/plain' });
+      for (let tries = 0; tries < 3; tries++) {
+        const status = await c
+          .fetch(`${c.o.host}/v1/replay?_k=${encodeURIComponent(c.o.key)}`, { method: 'POST', body, credentials: 'omit', keepalive: body.size < 60_000 })
+          .then((r) => r.status, () => 0);
+        if (status === 403 || status === 409 || status === 429) return stop(`the server answered ${status}`);
+        if (status !== 503 && status !== 0) break;
+        await new Promise((r) => setTimeout(r, 1000 * 2 ** tries));
+      }
+      unsent = Math.max(0, unsent - size);
+    }).catch(() => undefined);
+    if (ids.session_id !== session) void sending.then(() => stop('the session ended'));
+    return sending;
+  };
+
+  const start = () => {
+    halt();
+    stopRecording = rrweb<Event>({
+      emit,
+      checkoutEveryNms: mode === 'buffer' ? 60_000 : 300_000,
+      blockSelector: o.block || undefined,
+      maskTextSelector: o.maskAllText ? '*' : o.mask || undefined,
+      maskAllInputs: true,
+      maskTextFn: (t, el) => (o.unmask && el?.closest(o.unmask) ? t : t.replace(/\S/g, '*')),
+      maskInputFn: (t) => '*'.repeat(t.length),
+      slimDOMOptions: 'all',
+      inlineStylesheet: true,
+      sampling: { mousemove: 50, scroll: 150, input: 'last' },
+      errorHandler: () => true,
+    }) as (() => void) | undefined;
+    if (mode === 'session' && !timer) timer = setInterval(() => void flush(), 5000);
+  };
+  const halt = () => {
+    c.guard('replay', () => stopRecording?.());
+    stopRecording = undefined;
+    clearInterval(timer);
+    timer = undefined;
+  };
+  const stop = (why: string) => {
+    c.log.debug(`replay stopped: ${why}`);
+    mode = null;
+    c.replayId = undefined;
+    halt();
+    clear();
+    offs.splice(0).forEach((f) => f());
+  };
+  const drop = () => {
+    stop('no consent');
+    ss.set(STATE, undefined);
+    ss.set(PARKED, undefined);
+  };
+  const convert = () => {
+    mode = 'session';
+    started = lines.length ? at(lines[0]!) : Date.now();
+    save();
+    void flush(true);
+    start();
+  };
+
+  if (mode === 'buffer') {
+    const parked = ss.get(PARKED);
+    ss.set(PARKED, undefined);
+    if (parked?.['s'] === session && parked['id'] === id && Array.isArray(parked['lines'])) {
+      lines = parked['lines'] as string[];
+      bytes = lines.reduce((s, l) => s + l.length, 0);
+      if (isObj(parked['n'])) n = parked['n'] as typeof n;
+      urls = Array.isArray(parked['u']) ? (parked['u'] as string[]) : [];
+    }
+  }
+  c.replayId = id;
+  excluded = blocked();
+  save();
+  start();
+
+  const onPark = () => {
+    if (mode === 'buffer' && bytes && bytes < 1 << 20) ss.set(PARKED, { s: session, id, lines, n, u: urls });
+  };
+  addEventListener('pagehide', onPark);
+  offs.push(
+    () => removeEventListener('pagehide', onPark),
+    c.on('hide', () => void flush()),
+    c.on('flush', () => void flush()),
+    c.on('capture', (r) => {
+      const rec = r as Props;
+      if (!mode || ((rec['mechanism'] as Props)?.['synthetic'] && mode === 'buffer') || !errorAllowed) return;
+      rec['replay_id'] = id;
+      n.errors++;
+      const ex = (rec['exceptions'] as Props[])[0];
+      custom('tsl.error', { event_id: rec['event_id'], type: ex?.['type'], message: ex?.['value'] });
+      if (mode === 'buffer') convert();
+    }),
+    c.on('event', (r) => {
+      const name = String((r as Props)['name']);
+      if (name === '$rageclick' || name === '$deadclick') {
+        n[name === '$rageclick' ? 'rage_clicks' : 'dead_clicks']++;
+        custom(name === '$rageclick' ? 'tsl.rage_click' : 'tsl.dead_click', { selector: ((r as Props)['payload'] as Props)?.['$selector'] });
+      }
+      if (name === '$pageview') {
+        const was = excluded;
+        excluded = blocked();
+        if (!excluded) url(location.href);
+        if (was && !excluded && stopRecording) rrweb.takeFullSnapshot(true);
+      }
+      if (mode === 'buffer' && o.triggers.includes(name)) {
+        custom('tsl.trigger', { event: name });
+        convert();
+      }
+    }),
+    c.on('breadcrumb', (b) => {
+      const cat = String((b as Props)['category']);
+      if ((cat === 'console' && !o.console) || (cat === 'fetch' && !o.network)) return;
+      custom('tsl.crumb', b as Props);
+    }),
+    c.on('reset', () => stop('reset')),
+  );
+  return () => {
+    void flush();
+    stop('closed');
+  };
+}

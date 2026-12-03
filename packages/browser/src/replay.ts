@@ -1,0 +1,100 @@
+import type { Integration } from '@tasalio/core/options';
+import { fnv, isObj, type Props } from '@tasalio/core/util';
+import type { BrowserClient } from './client';
+
+export interface ReplayOptions {
+  /** Share of sessions recorded from the first page view. Default: the project's setting, else 1. */
+  sampleRate?: number;
+  /** Share of the rest that keep the last minute and send it when an error is captured. Default 1. */
+  onErrorSampleRate?: number;
+  /** A recording shorter than this sends nothing. Default 5000. */
+  minimumDurationMs?: number;
+  /** Mask every text node, not only inputs. Default: the project's setting, else `false`. */
+  maskAllText?: boolean;
+  /** Elements recorded as empty boxes, added to `.tsl-block`. */
+  blockSelector?: string;
+  /** Elements whose text is masked, added to `.tsl-mask`. */
+  maskSelector?: string;
+}
+
+export interface ReplaySettings {
+  minimumMs: number;
+  maskAllText: boolean;
+  block: string;
+  mask: string;
+  unmask: string;
+  excluded: RegExp[];
+  included: RegExp[];
+  triggers: string[];
+  console: boolean;
+  network: boolean;
+  errorRate: number;
+}
+
+const rate = (...v: unknown[]) => {
+  const n = v.find((x) => typeof x === 'number' && x >= 0 && x <= 1);
+  return n === undefined ? 1 : (n as number);
+};
+const list = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s !== '').slice(0, 30) : []);
+const glob = (p: string) => new RegExp(`^${p.toLowerCase().replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
+const selectors = (...parts: unknown[]) =>
+  parts
+    .flatMap((p) => (Array.isArray(p) ? list(p) : typeof p === 'string' && p ? [p] : []))
+    .filter((s) => {
+      try {
+        document.querySelector(s);
+        return true;
+      } catch {
+        return false;
+      }
+    })
+    .join(',');
+
+/**
+ * Session replay (spec section 12). The recorder, with rrweb, loads only once a session will be recorded.
+ * Options passed here win over the project's settings from `/v1/config`.
+ */
+export const replay = (options: ReplayOptions = {}): Integration => ({
+  name: 'replay',
+  setup: ((c: BrowserClient) => {
+    let stop: (() => void) | undefined;
+    let ended = false;
+    const begin = async () => {
+      await c.ready;
+      const r: Props = isObj(c.remote['replay']) ? c.remote['replay'] : {};
+      const services = isObj(c.remote['services']) ? c.remote['services'] : {};
+      const session = c.actor().session_id;
+      if (ended || stop || !c.d || !session || r['enabled'] === false || services['replay'] === false || typeof CompressionStream !== 'function') return;
+      const settings: ReplaySettings = {
+        minimumMs: typeof options.minimumDurationMs === 'number' ? options.minimumDurationMs : typeof r['minimum_duration_ms'] === 'number' ? r['minimum_duration_ms'] : 5000,
+        maskAllText: options.maskAllText ?? r['mask_all_text'] === true,
+        block: selectors('.tsl-block', options.blockSelector, r['block_selectors']),
+        mask: selectors('.tsl-mask', options.maskSelector, r['mask_selectors']),
+        unmask: selectors('.tsl-unmask', r['unmask_selectors']),
+        excluded: list(r['excluded_pages']).map(glob),
+        included: list(r['included_pages']).map(glob),
+        triggers: list(r['trigger_events']),
+        console: r['record_console'] !== false,
+        network: r['record_network'] !== false,
+        errorRate: rate(options.onErrorSampleRate, r['on_error_sample_rate']),
+      };
+      const sampled = fnv(`${session}:replay`) < rate(options.sampleRate, r['sample_rate']);
+      const buffered = fnv(`${session}:replay-error`) < settings.errorRate || settings.triggers.length > 0;
+      if (!sampled && !buffered && !sessionStorage.getItem('tsl_replay')) return;
+      const { record } = await import('./recorder');
+      if (!ended && !stop) stop = c.guard('replay', () => record(c, settings, sampled));
+    };
+    const start = () => void begin().catch((e) => c.log.debug(`replay did not start: ${String(e)}`));
+    const off = c.on('consent', (v) => {
+      if (v === 'granted') return start();
+      stop?.();
+      stop = undefined;
+    });
+    start();
+    return () => {
+      ended = true;
+      off();
+      stop?.();
+    };
+  }) as Integration['setup'],
+});
