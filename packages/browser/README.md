@@ -45,10 +45,15 @@ With React 19 pass reactErrorHandler() to createRoot's onUncaughtError and onCau
   integrity="sha384-..." crossorigin="anonymous" async></script>
 ```
 
-Every `data-*` attribute is an `init` option (`data-flush-interval-ms="1000"`). The install guide prints the `integrity` hash for each version; compute it yourself with `openssl dgst -sha384 -binary tasalio.min.js | openssl base64 -A`. To call the SDK before it has loaded, put the stub first; queued calls run in order once it arrives:
+Every `data-*` attribute is an `init` option (`data-flush-interval-ms="1000"`). Each version's `integrity` hashes ship in the package as `@tasalio/browser/sri.json` (`{ "tasalio.min.js": "sha384-…" }`), and the install guide prints them; `openssl dgst -sha384 -binary tasalio.min.js | openssl base64 -A` gives the same value.
+
+To call the SDK before it has loaded, use the stub: it queues calls in `Tasalio.q`, loads the script with its `integrity`, and the queued calls run in order once it arrives.
 
 ```html
-<script>window.Tasalio=window.Tasalio||{q:[]};["init","track","identify","page","captureException"].forEach(function(m){Tasalio[m]=Tasalio[m]||function(){Tasalio.q.push([m].concat([].slice.call(arguments)))}});</script>
+<script>
+!function(w,d,s){w.Tasalio=w.Tasalio||{q:[]};["init","track","identify","page","setUser","reset","captureException","captureMessage","optIn","optOut"].forEach(function(m){Tasalio[m]=Tasalio[m]||function(){Tasalio.q.push([m].concat([].slice.call(arguments)))}});s=d.createElement("script");s.async=!0;s.crossOrigin="anonymous";s.integrity="sha384-...";s.src="https://in.tasalio.com/sdk/0.1.0/tasalio.min.js";d.head.appendChild(s)}(window,document);
+Tasalio.init({ key: "tsl_pk_..." });
+</script>
 ```
 
 ## Content Security Policy
