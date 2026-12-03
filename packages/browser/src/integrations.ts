@@ -3,9 +3,9 @@ import { capture, installNoise } from '@tasalio/core/errors';
 import type { Integration } from '@tasalio/core/options';
 import { addBreadcrumb, newTrace } from '@tasalio/core/scope';
 import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
-import { clean } from '@tasalio/core/normalize';
-import { onConsole, onNavigate, onRequest, unzoned } from '@tasalio/core/patch';
-import { cut, hex, isObj, now, str, timer, uuid, type Props } from '@tasalio/core/util';
+import { consoleCrumbs } from '@tasalio/core/scope';
+import { onNavigate, onRequest, unzoned } from '@tasalio/core/patch';
+import { cut, hex, isObj, now, timer, uuid, type Props } from '@tasalio/core/util';
 import { here, type BrowserClient } from './client';
 
 const integration = (name: string, setup: (c: BrowserClient) => void | (() => void)): Integration => ({ name, setup: setup as Integration['setup'] });
@@ -126,23 +126,12 @@ export const breadcrumbs = (): Integration =>
         return { done: (status, ms) => crumb({ category: 'fetch', type: 'http', level: status === 0 || status >= 400 ? 'error' : 'info', data: { method: req.method, url, status_code: status, duration_ms: ms } }) };
       }),
     ];
-    off.push(onConsole((level, args) => crumb({ category: 'console', level: level === 'warn' ? 'warning' : level === 'log' ? 'info' : level, message: line(args, c.redact) })));
+    off.push(consoleCrumbs(c));
     return () => {
       off.forEach((f) => f());
       document.removeEventListener('click', onClick, true);
     };
   });
-
-/** A console line as text, bounded: a large object costs a few hundred bytes of work, not a full `JSON.stringify`. */
-export function line(args: unknown[], redact: string[]): string {
-  let out = '';
-  for (const a of args) {
-    if (out.length > 1024) break;
-    const v = typeof a === 'string' ? a : a instanceof Error ? `${a.name}: ${a.message}` : typeof a === 'object' && a ? JSON.stringify(clean({ a }, { redact, depth: 3, string: 200 })['a']) : str(a);
-    out += (out ? ' ' : '') + v;
-  }
-  return out;
-}
 
 /** `traceparent` and `baggage` on requests to `tracePropagationTargets`, the page's origin by default (spec section 4.4). */
 export const tracing = (): Integration =>

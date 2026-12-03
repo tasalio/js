@@ -1,7 +1,7 @@
 import { decide, held, type Decision } from './decide';
 import { MAX_BATCH_ITEMS, MAX_BODY_BYTES, MAX_ERROR_ITEMS } from './limits';
 import type { Log } from './log';
-import { bytes, isObj, now, sleep, timer } from './util';
+import { bytes, iso, isObj, now, sleep, timer } from './util';
 
 export type Category = 'event' | 'identify' | 'error' | 'log' | 'span';
 export type Reason = 'queue_overflow' | 'sample_rate' | 'event_processor' | 'before_send' | 'send_error' | 'ratelimit' | 'invalid' | 'deduplicated';
@@ -44,6 +44,8 @@ export interface DispatcherOptions {
   context: string;
   online?: () => boolean;
   changed?: () => void;
+  /** Send `sent_at`, so ingest corrects a device clock that is off (spec section 15.2). */
+  sentAt?: boolean;
   stopped?: (code: string) => void;
 }
 
@@ -243,7 +245,7 @@ export class Dispatcher {
       r.path === '/v1/errors'
         ? `{"errors":[${parts}]`
         : `{"batch":[${entries.filter((e) => e.c === 'event').map((e) => e.s)}],"identify":[${entries.filter((e) => e.c === 'identify').map((e) => e.s)}]`;
-    body += `,"context":${this.o.context}`;
+    body += `,"context":${this.o.context}${this.o.sentAt ? `,"sent_at":"${iso()}"` : ''}`;
     if (r.path !== '/v1/batch' || !this.counts.size) return { body: body + '}' };
     const taken = new Map(this.counts);
     const discarded = [...taken].map(([k, quantity]) => {
