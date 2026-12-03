@@ -82,3 +82,7 @@ With `@tasalio/cli` installed and `TASALIO_CLI_KEY` set in the build, `withTasal
 | `deleteSourcemapsAfterUpload` | `true` | Delete client maps once uploaded |
 
 This runs from `compiler.runAfterProductionCompile`, which Next has from 15.4. On older versions, add `@tasalio/cli/webpack` to the webpack config instead.
+
+`onRequestError` keeps the request's own scope (the user and tags set during it) and, on Vercel and other serverless hosts, sends through `waitUntil`. Requests for `/_next/static`, Next's dev endpoints and the tunnel route get no span.
+
+Supported: Next.js 15 and 16, App and Pages Router, Node `^22.22.0 || >=24.13.0`. Before 1.0 a minor release may change the API; see the changelog.
