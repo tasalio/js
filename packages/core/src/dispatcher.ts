@@ -205,7 +205,7 @@ export class Dispatcher {
       }
       limit = r.max;
       if (result === 'failed') ok = false;
-      if (result === 'stop') return false;
+      if (result === 'stop' || result === 'retry') return false;
       for (const e of chunk) owed.delete(e);
     }
     return ok && !r.q.some((e) => owed.has(e));
@@ -217,8 +217,8 @@ export class Dispatcher {
     this.o.log.warn(`dropped ${entries.length} ${what}`, what);
   }
 
-  /** Builds the request body for a route; with `report`, carries the pending client report. */
-  body(r: Route, entries: readonly Entry[], report: boolean): { body: string; taken?: Map<string, number> } {
+  /** Builds the request body for a route; a batch carries the pending client report. */
+  body(r: Route, entries: readonly Entry[]): { body: string; taken?: Map<string, number> } {
     const parts = entries.map((e) => e.s);
     if (r.otlp) return { body: r.otlp.wrap(parts) };
     let body =
@@ -226,7 +226,7 @@ export class Dispatcher {
         ? `{"errors":[${parts}]`
         : `{"batch":[${entries.filter((e) => e.c === 'event').map((e) => e.s)}],"identify":[${entries.filter((e) => e.c === 'identify').map((e) => e.s)}]`;
     body += `,"context":${this.o.context}`;
-    if (!report || !this.counts.size) return { body: body + '}' };
+    if (r.path !== '/v1/batch' || !this.counts.size) return { body: body + '}' };
     const taken = new Map(this.counts);
     const discarded = [...taken].map(([k, quantity]) => {
       const [reason, category] = k.split('|');
@@ -247,7 +247,7 @@ export class Dispatcher {
   private async request(r: Route, entries: Entry[]): Promise<'ok' | 'failed' | 'split' | 'retry' | 'stop'> {
     for (const e of entries) this.inflight.add(e);
     try {
-      const built = this.body(r, entries, !r.otlp);
+      const built = this.body(r, entries);
       for (;;) {
         const reply = await this.o.send(r.path, built.body, this.gzip);
         const d = r.otlp ? r.otlp.decide(reply) : decide(reply.status, reply.body, reply.retryAfter, reply.categories);

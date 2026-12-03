@@ -214,8 +214,9 @@ export abstract class Core {
   flush(timeoutMs?: unknown): Promise<boolean> {
     if (!this.d) return Promise.resolve(true);
     if (this.closed || this.d.stopped) return Promise.resolve(false);
-    this.emit('flush');
-    const p = this.d.flush();
+    const also: Promise<unknown>[] = [];
+    this.emit('flush', also);
+    const p = Promise.all([this.d.flush(), ...also]).then(([ok]) => ok);
     return typeof timeoutMs === 'number' && timeoutMs >= 0 ? within(p, timeoutMs, false) : p;
   }
 

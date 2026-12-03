@@ -220,7 +220,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
   offs.push(
     () => removeEventListener('pagehide', onPark),
     c.on('hide', () => void flush()),
-    c.on('flush', () => void flush()),
+    c.on('flush', (also) => (also as Promise<void>[] | undefined)?.push(flush())),
     c.on('capture', (r) => {
       const rec = r as Props;
       if (!mode || ((rec['mechanism'] as Props)?.['synthetic'] && mode === 'buffer') || !errorAllowed) return;

@@ -243,7 +243,7 @@ export class BrowserClient extends Core {
         if (r.otlp) continue;
         const entries = r.q.filter((e) => !d.inflight.has(e)).slice(0, r.max);
         if (!entries.length && r.path !== '/v1/batch') continue;
-        const { body, taken } = d.body(r, entries, true);
+        const { body, taken } = d.body(r, entries);
         if (!entries.length && !taken) continue;
         const url = `${this.o.host}${r.path}?_k=${encodeURIComponent(this.o.key)}`;
         let sent = false;
