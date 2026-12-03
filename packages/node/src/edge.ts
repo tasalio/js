@@ -1,7 +1,9 @@
 import type { Scope } from '@tasalio/core/scope';
-import { api, ServerClient, wrapFetch, type Als, type ServerOptions } from './server';
+import { isObj } from '@tasalio/core/util';
+import { api, flushIfServerless as flushAfter, ServerClient, withEnv, wrapper, type Als, type ServerOptions } from './server';
 
-export type { ServerOptions as EdgeOptions } from './server';
+export type { ServerOptions as EdgeOptions, ServerOptions as NodeOptions, SpanOptions, LogLevel } from './server';
+export { ServerClient };
 export { VERSION } from './version';
 
 const G = globalThis as { __tasalio_edge__?: ServerClient; AsyncLocalStorage?: new () => Als<Scope> };
@@ -29,15 +31,16 @@ export const {
 export const getClient = (): ServerClient | undefined => G.__tasalio_edge__;
 
 /**
- * Wraps a fetch handler, starting the client on the first request with options built from the
- * runtime's `env` (the Workers binding, or `process.env` elsewhere):
- * `export default { fetch: withTasalio((env) => ({ key: env.TASALIO_KEY }), handler) }`.
+ * Wraps a fetch handler: `export default { fetch: withTasalio(handler) }`. The client starts on the first
+ * request, from the options given (`withTasalio(options, handler)`, or a function of the runtime's `env`)
+ * and the `TASALIO_*` variables of the Workers `env` binding or `process.env`.
  */
-export function withTasalio<H extends (request: Request, ...rest: any[]) => Response | Promise<Response>>(options: ServerOptions | ((env: any) => ServerOptions), handler: H): H {
-  const wrapped = wrapFetch(() => G.__tasalio_edge__, handler);
-  return (async (request: Request, ...rest: unknown[]) => {
-    if (!G.__tasalio_edge__) init(typeof options === 'function' ? options(rest[0] ?? {}) : options);
-    await loading;
-    return wrapped(request, ...rest);
-  }) as H;
+export const withTasalio = wrapper(getClient, (options, env) => {
+  init(withEnv(options, (name) => (isObj(env) && typeof env[name] === 'string' ? env[name] || undefined : undefined)) as ServerOptions);
+  return loading;
+});
+
+/** Sends what is queued through the platform's `waitUntil` (Workers `ctx`, Vercel, Supabase), within `shutdownTimeoutMs`. */
+export function flushIfServerless(context?: { waitUntil?(p: Promise<unknown>): void }): Promise<void> {
+  return flushAfter(G.__tasalio_edge__, [context]);
 }

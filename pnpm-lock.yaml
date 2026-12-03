@@ -523,6 +523,9 @@ importers:
       '@tasalio/core':
         specifier: workspace:*
         version: link:../core
+      hono:
+        specifier: 4.13.23
+        version: 4.13.23
 
   packages/nuxt:
     dependencies:

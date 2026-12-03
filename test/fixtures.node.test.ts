@@ -1,26 +1,21 @@
+import dc from 'node:diagnostics_channel';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as sdk from '../packages/node/src/index';
 import spec from '../packages/node/tasalio-spec.json';
 import { check, Ingest, options, run, scenarios, type Call, type Props } from './runner';
 
 const skip: Record<string, string> = spec.skipped;
-const realFetch = globalThis.fetch;
 
 describe('node fixtures', () => {
   afterEach(async () => {
     await sdk.getClient()?.close(0);
     delete (globalThis as { __tasalio_node__?: unknown }).__tasalio_node__;
-    globalThis.fetch = realFetch;
   });
 
   for (const s of scenarios(['common', 'server', 'otlp', 'heartbeats', 'config'])) {
     const test = skip[s.name] ? it.skip : it;
     test(s.name, async () => {
       const ingest = new Ingest(s.respond, { body: s.config, status: s.configStatus, lib: 'tasalio-node' });
-      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-        ingest.hostRequests.push({ url: String(input instanceof Request ? input.url : input), headers: new Headers(init?.headers) });
-        return new Response('ok');
-      }) as typeof fetch;
       const logged: string[] = [];
       const logger = { debug: () => logged.push('debug'), info: () => logged.push('info'), warn: () => logged.push('warn'), error: () => logged.push('error') };
       const base = { key: 'tsl_sk_test', host: 'https://ingest.test', transport: ingest.transport, logger, processHandlers: false, contextLines: 0 };
@@ -47,8 +42,17 @@ describe('node fixtures', () => {
               finish(r.status ?? 200);
             });
           }
-          case 'hostFetch':
-            return globalThis.fetch(String(a[0]));
+          case 'hostFetch': {
+            // Node's fetch announces each request on undici's diagnostics channels; this is that contract.
+            const url = new URL(String(a[0]));
+            const request = { origin: url.origin, path: url.pathname + url.search, method: 'GET', headers: [] as string[], addHeader: (k: string, v: string) => request.headers.push(k, v) };
+            dc.channel('undici:request:create').publish({ request });
+            const headers = new Headers();
+            for (let i = 0; i < request.headers.length; i += 2) headers.append(request.headers[i]!, request.headers[i + 1]!);
+            ingest.hostRequests.push({ url: url.href, headers });
+            dc.channel('undici:request:headers').publish({ request, response: { statusCode: 200 } });
+            return;
+          }
           default: {
             if (step.do.startsWith('logger.')) return c.logger[step.do.slice(7) as 'info'](a[0] as string, a[1] as Props);
             const fn = (c as unknown as Record<string, (...x: unknown[]) => unknown>)[step.do];

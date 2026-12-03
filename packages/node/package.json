@@ -19,13 +19,43 @@
   "type": "module",
   "sideEffects": false,
   "engines": {
-    "node": ">=18"
+    "node": "^22.22.0 || >=24.13.0"
   },
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.cts",
   "exports": {
     ".": {
+      "workerd": {
+        "import": {
+          "types": "./dist/edge.d.ts",
+          "default": "./dist/edge.js"
+        },
+        "require": {
+          "types": "./dist/edge.d.cts",
+          "default": "./dist/edge.cjs"
+        }
+      },
+      "worker": {
+        "import": {
+          "types": "./dist/edge.d.ts",
+          "default": "./dist/edge.js"
+        },
+        "require": {
+          "types": "./dist/edge.d.cts",
+          "default": "./dist/edge.cjs"
+        }
+      },
+      "edge-light": {
+        "import": {
+          "types": "./dist/edge.d.ts",
+          "default": "./dist/edge.js"
+        },
+        "require": {
+          "types": "./dist/edge.d.cts",
+          "default": "./dist/edge.cjs"
+        }
+      },
       "import": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
@@ -162,7 +192,8 @@
     "@opentelemetry/sdk-logs": "^3.1.2",
     "@opentelemetry/sdk-node": "^0.302.0",
     "@opentelemetry/sdk-trace": "3.1.2",
-    "@tasalio/core": "workspace:*"
+    "@tasalio/core": "workspace:*",
+    "hono": "4.13.23"
   },
   "publishConfig": {
     "access": "public",

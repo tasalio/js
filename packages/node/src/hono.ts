@@ -2,18 +2,19 @@ import { captureException, getClient, withTasalio } from '@tasalio/node';
 
 interface Context {
   req: { raw: Request; routePath?: string };
+  env?: unknown;
+  executionCtx?: unknown;
   error?: unknown;
   res: Response;
 }
 
 /**
  * `app.use(tasalio())`: requests are named by their route and errors are reported. On Node the request
- * already has its scope from `init()`; elsewhere (Bun, Deno, Workers) this middleware opens one.
+ * already has its scope from `init()`; elsewhere (Bun, Deno, Workers) this middleware opens one, and on
+ * Workers it starts Tasalio from the `TASALIO_*` bindings and flushes through `waitUntil`.
  */
 export function tasalio() {
   return async (c: Context, next: () => Promise<void>) => {
-    const client = getClient();
-    const inRequest = client?.als?.getStore();
     const run = async () => {
       await next();
       const scope = getClient()?.scope();
@@ -21,7 +22,15 @@ export function tasalio() {
       if (c.error) captureException(c.error, { handled: false, mechanism: 'framework' });
       return c.res;
     };
-    if (inRequest || !client) return void (await run());
-    await withTasalio((_req: Request) => run())(c.req.raw);
+    if (getClient()?.als?.getStore()) return void (await run());
+    let ctx: unknown;
+    try {
+      ctx = c.executionCtx;
+    } catch {
+      // Hono throws when the runtime has no execution context
+    }
+    // A streamed body comes back wrapped, so the span ends when it is done.
+    const res = await withTasalio((_req: Request, ..._rest: unknown[]) => run())(c.req.raw, c.env ?? {}, ctx);
+    if (res !== c.res) c.res = res;
   };
 }
