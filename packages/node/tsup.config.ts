@@ -9,6 +9,7 @@ export default defineConfig({
   sourcemap: true,
   target: 'es2022',
   platform: 'node',
+  removeNodeProtocol: false,
   noExternal: [/^@tasalio\/core/],
   external,
 });
