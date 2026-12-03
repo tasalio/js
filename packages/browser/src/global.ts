@@ -5,7 +5,8 @@ import * as api from './index';
  * itself from its `data-*` attributes; the install guide's stub queues calls in `Tasalio.q` until then.
  */
 const w = window as { Tasalio?: { q?: unknown[][] } };
-const queued = Array.isArray(w.Tasalio?.q) ? w.Tasalio.q : [];
+// The stub queues calls made before this file loads; a page stuck in a loop before then costs at most 500.
+const queued = Array.isArray(w.Tasalio?.q) ? w.Tasalio.q.slice(0, 500) : [];
 w.Tasalio = api as never;
 const script = (document.currentScript ?? document.querySelector('script[data-key]')) as HTMLScriptElement | null;
 if (script?.dataset['key'] && !queued.some((call) => call[0] === 'init')) {
@@ -18,6 +19,7 @@ if (script?.dataset['key'] && !queued.some((call) => call[0] === 'init')) {
   if (script.hasAttribute('data-replay')) {
     const tag = document.createElement('script');
     tag.src = script.src.replace(/[^/?#]*([?#].*)?$/, 'tasalio-replay.min.js');
+    tag.nonce = script.nonce;
     document.head.append(tag);
   }
 }

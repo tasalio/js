@@ -3,9 +3,10 @@ import { capture, installNoise } from '@tasalio/core/errors';
 import type { Integration } from '@tasalio/core/options';
 import { addBreadcrumb, newTrace } from '@tasalio/core/scope';
 import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
-import { cut, hex, isObj, now, str, uuid, type Props } from '@tasalio/core/util';
-import type { BrowserClient } from './client';
-import { onNavigate, onRequest } from '@tasalio/core/patch';
+import { clean } from '@tasalio/core/normalize';
+import { onConsole, onNavigate, onRequest, unzoned } from '@tasalio/core/patch';
+import { cut, hex, isObj, now, str, timer, uuid, type Props } from '@tasalio/core/util';
+import { here, type BrowserClient } from './client';
 
 const integration = (name: string, setup: (c: BrowserClient) => void | (() => void)): Integration => ({ name, setup: setup as Integration['setup'] });
 
@@ -39,9 +40,9 @@ export const pageviews = (): Integration =>
       engaged = 0;
     };
     const view = (type: string) => {
-      if (location.pathname === path && type !== 'back_forward_cache') return;
+      if (here() === path && type !== 'back_forward_cache') return;
       report();
-      path = location.pathname;
+      path = here();
       c.pv = uuid();
       depth = 0;
       c.page.trace = sample(newTrace(), c.o.tracesSampleRate);
@@ -125,31 +126,23 @@ export const breadcrumbs = (): Integration =>
         return { done: (status, ms) => crumb({ category: 'fetch', type: 'http', level: status === 0 || status >= 400 ? 'error' : 'info', data: { method: req.method, url, status_code: status, duration_ms: ms } }) };
       }),
     ];
-    const levels = ['debug', 'info', 'log', 'warn', 'error'] as const;
-    const originals: Partial<Record<(typeof levels)[number], (...a: unknown[]) => void>> = {};
-    for (const level of levels) {
-      const original = console[level];
-      if (typeof original !== 'function') continue;
-      try {
-        console[level] = function (this: unknown, ...args: unknown[]) {
-          try {
-            crumb({ category: 'console', level: level === 'warn' ? 'warning' : level === 'log' ? 'info' : level, message: args.map((a) => (typeof a === 'string' ? a : (() => { try { return JSON.stringify(a); } catch { return str(a); } })())).join(' ') });
-          } catch {
-            // a line we cannot read is not worth breaking the console for
-          }
-          return original.apply(this, args);
-        };
-        originals[level] = original;
-      } catch {
-        // a frozen console stays as it is
-      }
-    }
+    off.push(onConsole((level, args) => crumb({ category: 'console', level: level === 'warn' ? 'warning' : level === 'log' ? 'info' : level, message: line(args, c.redact) })));
     return () => {
       off.forEach((f) => f());
       document.removeEventListener('click', onClick, true);
-      for (const [level, fn] of Object.entries(originals)) console[level as 'log'] = fn;
     };
   });
+
+/** A console line as text, bounded: a large object costs a few hundred bytes of work, not a full `JSON.stringify`. */
+export function line(args: unknown[], redact: string[]): string {
+  let out = '';
+  for (const a of args) {
+    if (out.length > 1024) break;
+    const v = typeof a === 'string' ? a : a instanceof Error ? `${a.name}: ${a.message}` : typeof a === 'object' && a ? JSON.stringify(clean({ a }, { redact, depth: 3, string: 200 })['a']) : str(a);
+    out += (out ? ' ' : '') + v;
+  }
+  return out;
+}
 
 /** `traceparent` and `baggage` on requests to `tracePropagationTargets`, the page's origin by default (spec section 4.4). */
 export const tracing = (): Integration =>
@@ -176,8 +169,20 @@ export const clicks = (): Integration =>
     let recent: Array<[number, number, number, Element]> = [];
     let lastActivity = 0;
     const activity = () => void (lastActivity = now());
-    const observer = typeof MutationObserver === 'function' ? new MutationObserver(activity) : undefined;
-    observer?.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+    // The page is watched for changes only in the second after a click that could be dead.
+    const MO = unzoned<typeof MutationObserver | undefined>('MutationObserver');
+    let observer: MutationObserver | undefined;
+    let watching = 0;
+    const watch = (t: number, report: () => void) => {
+      if (!observer) (observer = new MO!(activity)).observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+      watching++;
+      timer(() => {
+        if (!--watching) observer = void observer?.disconnect();
+        if (lastActivity < t) report();
+      }, 1000);
+    };
+    addEventListener('scroll', activity, { capture: true, passive: true });
+    document.addEventListener('selectionchange', activity);
     const offs = [onNavigate(activity), onRequest(() => void activity())];
     const onClick = (e: MouseEvent) => {
       const target = e.target instanceof Element ? e.target : null;
@@ -203,14 +208,18 @@ export const clicks = (): Integration =>
       recent.push([t, e.clientX, e.clientY, el]);
       if (recent.length === 3) track(c, '$rageclick', { $selector, $text: text(el) }, undefined, true);
       if (c.o['autocapture'] && el !== target.ownerDocument.body) track(c, '$autocapture', { $selector, $event_type: 'click', $tag: el.tagName.toLowerCase() }, undefined, true);
-      if (observer && el.matches('a,button,[role=button],input[type=submit],input[type=button]')) {
-        setTimeout(() => lastActivity < t && track(c, '$deadclick', { $selector, $text: text(el) }, undefined, true), 1000);
+      // Keyboard and scripted clicks (detail 0), new tabs and downloads change nothing on this page by design.
+      const away = link && (link.target === '_blank' || link.hasAttribute('download'));
+      if (typeof MO === 'function' && e.detail !== 0 && !away && el.matches('a,button,[role=button],input[type=submit],input[type=button]')) {
+        watch(t, () => track(c, '$deadclick', { $selector, $text: text(el) }, undefined, true));
       }
     };
     document.addEventListener('click', onClick, true);
     return () => {
       observer?.disconnect();
       offs.forEach((f) => f());
+      removeEventListener('scroll', activity, { capture: true });
+      document.removeEventListener('selectionchange', activity);
       document.removeEventListener('click', onClick, true);
     };
   });
