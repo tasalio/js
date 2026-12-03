@@ -35,6 +35,7 @@ it('a logout in another tab applies here: no old user with the new device', asyn
   const other = crypto.randomUUID();
   document.cookie = `tsl_did=${other}; Path=/`;
   localStorage.setItem('tsl_did', other);
+  await tick(2);
   sdk.track('after');
   await sdk.flush();
   expect(events(ingest, 'before')[0]).toMatchObject({ user_id: 'u1' });
@@ -48,6 +49,7 @@ it('an opt-out in another tab applies here: cookieless, and no new device is min
   sdk.track('before');
   for (const k of ['tsl_did', 'tsl_ses']) (document.cookie = `${k}=; Max-Age=0; Path=/`), localStorage.removeItem(k);
   document.cookie = 'tsl_consent=0; Path=/';
+  await tick(2);
   sdk.track('after');
   await sdk.flush();
   expect(events(ingest, 'after')[0]!['device_id']).toBeUndefined();
