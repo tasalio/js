@@ -1,0 +1,10 @@
+{
+  "name": "e2e-nuxt",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@tasalio/nuxt": "workspace:*",
+    "nuxt": "^4.7.1",
+    "vue": "^3.5.0"
+  }
+}
