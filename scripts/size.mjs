@@ -22,7 +22,7 @@ let failed = false;
 for (const [name, size, ceiling] of [
   ['core (createClient + pageviews)', core, 16],
   ['with errors (init)', errors, 22],
-  ['web vitals, added', vitals, 7],
+  ['web vitals, added', vitals, 4],
   ['replay, lazy chunk', replayLazy, 32],
   ['IIFE tasalio.min.js', iife, 26],
 ]) {
