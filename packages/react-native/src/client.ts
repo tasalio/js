@@ -10,7 +10,7 @@ import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { hex, isObj, timer, within, type Props } from '@tasalio/core/util';
 import { VERSION } from './version';
 
-/** What AsyncStorage offers; only these three calls are used, so every version works. */
+/** Where identity and the unsent queue live: AsyncStorage, an MMKV wrapper, expo-secure-store or your own. */
 export interface Storage {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<unknown>;
@@ -18,8 +18,10 @@ export interface Storage {
 }
 
 export interface MobileOptions extends DeviceOptions {
-  /** `storage` (AsyncStorage, the default) keeps identity and the unsent queue between launches; `memory` keeps nothing. */
+  /** `storage` keeps identity and the unsent queue between launches; `memory` keeps nothing. */
   persistence?: 'storage' | 'memory';
+  /** Defaults to AsyncStorage when the app has it installed, else memory. */
+  storage?: Storage;
 }
 
 const KEYS = ['tsl_did', 'tsl_ses', 'tsl_uid', 'tsl_props', 'tsl_consent', 'tsl_q'];
@@ -27,7 +29,7 @@ const KEYS = ['tsl_did', 'tsl_ses', 'tsl_uid', 'tsl_props', 'tsl_consent', 'tsl_
 const integration = (name: string, setup: (c: MobileClient) => void | (() => void)): Integration => ({ name, setup: setup as Integration['setup'] });
 
 /**
- * One app's client: identity, consent and the unsent queue kept in AsyncStorage (spec section 16.1),
+ * One app's client: identity, consent and the unsent queue kept in `storage` (spec section 16.1),
  * read once at start; calls made before that run as soon as it is read.
  */
 export class MobileClient extends DeviceClient {
@@ -40,14 +42,13 @@ export class MobileClient extends DeviceClient {
   private disk?: Storage;
   private saving?: ReturnType<typeof setTimeout>;
 
-  constructor(options: unknown, storage: Storage | undefined, private info: Props, defaults: Integration[]) {
+  constructor(options: unknown, storage: Storage | Promise<Storage | undefined> | undefined, private info: Props, defaults: Integration[]) {
     super(options, 'tasalio-react-native', VERSION, true, {}, { ...DEVICE_DEFAULTS, persistence: 'storage' });
     if (!this.d) {
       this.waiting = undefined;
       return;
     }
     this.fetch = (this.o.transport as Fetch | undefined) ?? ((url, init) => fetch(url, init));
-    this.disk = this.o['persistence'] === 'memory' ? undefined : storage;
     const read = (k: string) => {
       try {
         return this.disk ? this.disk.getItem(k).catch(() => null) : null;
@@ -55,7 +56,12 @@ export class MobileClient extends DeviceClient {
         return null;
       }
     };
-    this.ready = Promise.all(KEYS.map(read)).then((values) => {
+    const memory = this.o['persistence'] === 'memory';
+    this.ready = Promise.resolve(memory ? undefined : storage).then((disk) => {
+      if (!disk && !memory) this.log.warn('no storage, so identity and unsent records last until the app closes: pass `storage` or install @react-native-async-storage/async-storage');
+      this.disk = disk;
+      return Promise.all(KEYS.map(read));
+    }).then((values) => {
       KEYS.forEach((k, i) => typeof values[i] === 'string' && this.mem.set(k, values[i]!));
       this.begin(this.mem.get('tsl_consent') ?? null);
       installNoise(this);
@@ -69,7 +75,7 @@ export class MobileClient extends DeviceClient {
       this.start(defaults);
       for (const fn of this.waiting!.splice(0)) this.guard('a call made before start', fn);
       this.waiting = undefined;
-      return remoteConfig(this, (url) => this.fetch(url, { headers: { 'X-Tasalio-Key': this.o.key } }));
+      return remoteConfig(this, (url) => this.fetch(url, { headers: { 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` } }));
     }).then(() => undefined, () => undefined);
   }
 
@@ -108,7 +114,7 @@ export class MobileClient extends DeviceClient {
 
   async send(path: string, body: string, compress: boolean) {
     const zipped = compress && body.length >= 1024 ? await gzip(body) : null;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Tasalio-Key': this.o.key };
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` };
     if (zipped) headers['Content-Encoding'] = 'gzip';
     return post(this.fetch, this.o.host + path, { body: zipped ?? body, headers }, this.o.requestTimeoutMs);
   }
@@ -181,7 +187,7 @@ function when(fn: (c: MobileClient) => void): void {
   if (c) c.waiting ? c.waiting.push(() => fn(c)) : c.guard('call', () => fn(c));
 }
 
-export function start(options: unknown, storage: Storage | undefined, info: Props, defaults: Integration[]): MobileClient {
+export function start(options: unknown, storage: Storage | Promise<Storage | undefined> | undefined, info: Props, defaults: Integration[]): MobileClient {
   if (G.__tasalio_rn__) {
     G.__tasalio_rn__.log.warn('init was called twice; the first client is kept');
     return G.__tasalio_rn__;

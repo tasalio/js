@@ -1,5 +1,6 @@
-import { afterEach, describe, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import * as sdk from '../packages/react-native/src/client';
+import { VERSION } from '../packages/react-native/src/version';
 import spec from '../packages/react-native/tasalio-spec.json';
 import { check, Ingest, options, run, scenarios, type Call, type Props } from './runner';
 
@@ -37,6 +38,7 @@ describe('react-native fixtures', () => {
       };
       await run(s.steps, call);
       check(s.expect ?? {}, ingest, { logged, storage: () => ({ empty: !disk.size, cookies: {}, local: Object.fromEntries(disk), session: {} }) });
+      for (const r of ingest.requests) expect(r.headers.get('user-agent'), r.path).toBe(`tasalio-react-native/${VERSION}`);
     });
   }
 });

@@ -1,9 +1,8 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { track as coreTrack } from '@tasalio/core/client';
 import type { Integration } from '@tasalio/core/options';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AppState, Dimensions, Platform } from 'react-native';
-import { captureException, errors, getClient, network, start, type MobileClient, type MobileOptions } from './client';
+import { captureException, errors, getClient, network, start, type MobileClient, type MobileOptions, type Storage } from './client';
 
 export * from './client';
 export type { Breadcrumb, CommonOptions, EventName, EventProps, Integration, Pattern, TasalioEvents } from '@tasalio/core/options';
@@ -36,6 +35,17 @@ function about(): Record<string, unknown> {
   };
 }
 
+/** AsyncStorage if the app installed it, found at run time so it is never a dependency; Metro skips a missing optional import. */
+async function asyncStorage(): Promise<Storage | undefined> {
+  try {
+    // `as string`: the module may be absent, so it has no types to check against
+    const m = (await import('@react-native-async-storage/async-storage' as string)) as { default?: Storage } & Storage;
+    return typeof m.default?.getItem === 'function' ? m.default : typeof m.getItem === 'function' ? m : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `$app_open` at start and on return from the background, `$app_background` on leaving; a background flushes and saves the queue. */
 export const lifecycle = (): Integration => ({
   name: 'lifecycle',
@@ -63,7 +73,7 @@ export const lifecycle = (): Integration => ({
  * Reads `EXPO_PUBLIC_TASALIO_KEY` when no key is given. Defaults: errors, lifecycle and network.
  */
 export function init(options: MobileOptions = {}): MobileClient {
-  const o = { key: process.env.EXPO_PUBLIC_TASALIO_KEY, ...options };
+  const { storage, ...o } = { key: process.env.EXPO_PUBLIC_TASALIO_KEY, ...options };
   let info: Record<string, unknown> = {};
   try {
     info = about();
@@ -71,7 +81,7 @@ export function init(options: MobileOptions = {}): MobileClient {
     // a platform without these constants sends less context
   }
   const { $release, ...context } = info;
-  return start({ ...($release && !o.release ? { release: $release } : {}), ...o }, AsyncStorage, context, [errors(), lifecycle(), network()]);
+  return start({ ...($release && !o.release ? { release: $release } : {}), ...o }, storage ?? asyncStorage(), context, [errors(), lifecycle(), network()]);
 }
 
 interface BoundaryProps {
