@@ -1,0 +1,44 @@
+{
+  "name": "@tasalio/react-router",
+  "version": "0.0.0",
+  "description": "Tasalio for React Router 7+ framework mode (and Remix apps on it): errors from loaders, actions and rendering, page views by route.",
+  "keywords": ["tasalio", "react-router", "remix", "error-tracking", "analytics"],
+  "homepage": "https://tasalio.com/docs/install/react-router",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.cts",
+  "exports": {
+    ".": {
+      "import": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+      "require": { "types": "./dist/index.d.cts", "default": "./dist/index.cjs" }
+    },
+    "./client": {
+      "import": { "types": "./dist/client.d.ts", "default": "./dist/client.js" },
+      "require": { "types": "./dist/client.d.cts", "default": "./dist/client.cjs" }
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": { "*": { "client": ["./dist/client.d.cts"] } },
+  "files": ["dist", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@tasalio/browser": "workspace:*",
+    "@tasalio/node": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": ">=18",
+    "react-router": ">=7.9"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "react": "^19.3.1",
+    "react-router": "^8.5.3"
+  },
+  "publishConfig": { "access": "public", "provenance": true }
+}
