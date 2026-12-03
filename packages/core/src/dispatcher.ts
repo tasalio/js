@@ -64,6 +64,10 @@ export class Dispatcher {
   private gzip = true;
   /** One drain at a time. Workers turn this off: a drain chained onto another request's never runs. */
   serial = true;
+  /** Background sends. Off where each request flushes through `waitUntil`: workerd refuses I/O from a timer outside its request. */
+  timers = true;
+  /** Bytes the queue may hold; the oldest records go first, as with `maxQueueSize`. */
+  maxBytes = Infinity;
   private billingSaid = false;
   stopped = false;
   inflight = new Set<Entry>();
@@ -78,12 +82,16 @@ export class Dispatcher {
     return this.routes.reduce((n, r) => n + r.q.length, 0);
   }
 
+  get bytes(): number {
+    return this.routes.reduce((n, r) => r.q.reduce((m, e) => m + e.n, n), 0);
+  }
+
   /** Queues a serialised record. `false` when it could not be accepted. */
   push(c: Category, s: string): boolean {
     const r = this.route(c);
     if (this.stopped || !r) return false;
     r.q.push({ c, s, n: bytes(s), tries: 0 });
-    while (this.size > this.o.maxQueueSize) {
+    while (this.size > this.o.maxQueueSize || (this.maxBytes < Infinity && this.bytes > this.maxBytes)) {
       const victim = EVICT.map((cat) => this.route(cat)?.q.find((e) => e.c === cat && !this.inflight.has(e))).find(Boolean);
       if (!victim) break;
       this.remove([victim]);
@@ -96,6 +104,7 @@ export class Dispatcher {
   count(reason: Reason, c: Category, n = 1): void {
     const key = `${reason}|${c}`;
     this.counts.set(key, (this.counts.get(key) ?? 0) + n);
+    if (!this.timers) return;
     this.reportTimer ??= timer(() => {
       this.reportTimer = undefined;
       void this.flush();
@@ -147,7 +156,7 @@ export class Dispatcher {
   }
 
   schedule(ms: number): void {
-    if (this.stopped || ms < 0 || (this.wake && this.wakeAt <= now() + ms)) return;
+    if (this.stopped || !this.timers || ms < 0 || (this.wake && this.wakeAt <= now() + ms)) return;
     clearTimeout(this.wake);
     this.wakeAt = now() + ms;
     this.wake = timer(() => {
