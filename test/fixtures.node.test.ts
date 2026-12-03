@@ -1,4 +1,4 @@
-import { afterEach, describe, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import * as sdk from '../packages/node/src/index';
 import spec from '../packages/node/tasalio-spec.json';
 import { check, Ingest, options, run, scenarios, type Call, type Props } from './runner';
@@ -59,6 +59,7 @@ describe('node fixtures', () => {
       };
       await run(s.steps, call);
       check(s.expect ?? {}, ingest, { logged });
+      for (const r of ingest.requests) expect(r.headers.get('user-agent'), r.path).toBe(`tasalio-node/${sdk.VERSION}`);
       for (const c of Object.values(clients)) if (c.client !== sdk.getClient()) await c.client.close(0);
     });
   }

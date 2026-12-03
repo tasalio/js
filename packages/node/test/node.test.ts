@@ -106,3 +106,9 @@ describe('waitUntil', () => {
     expect(sent.map((s) => s.path)).toEqual(expect.arrayContaining(['/v1/errors', '/v1/traces']));
   });
 });
+
+it('the OpenTelemetry exporters it configures name the SDK in User-Agent', async () => {
+  const { exporterConfig } = await import('../src/otel');
+  const c = exporterConfig({ key: 'tsl_sk_x', host: 'https://in.example' });
+  expect([c.traces.userAgent, c.logs.userAgent]).toEqual([`tasalio-node/${sdk.VERSION}`, `tasalio-node/${sdk.VERSION}`]);
+});

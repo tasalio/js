@@ -1,4 +1,4 @@
-import { getClient, init, type NodeOptions } from '@tasalio/node';
+import { getClient, init, VERSION, type NodeOptions } from '@tasalio/node';
 
 type Attributes = Record<string, string>;
 interface Span {
@@ -25,7 +25,8 @@ export const identityProcessor = {
 export function exporterConfig(options: { key?: string; host?: string } = {}) {
   const key = options.key ?? process.env['TASALIO_KEY'] ?? '';
   const host = (options.host ?? process.env['TASALIO_HOST'] ?? 'https://in.tasalio.com').replace(/\/+$/, '');
-  return { traces: { url: `${host}/v1/traces`, headers: { 'X-Tasalio-Key': key } }, logs: { url: `${host}/v1/logs`, headers: { 'X-Tasalio-Key': key } } };
+  const userAgent = `tasalio-node/${VERSION}`;
+  return { traces: { url: `${host}/v1/traces`, headers: { 'X-Tasalio-Key': key }, userAgent }, logs: { url: `${host}/v1/logs`, headers: { 'X-Tasalio-Key': key }, userAgent } };
 }
 
 /**
