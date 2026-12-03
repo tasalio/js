@@ -131,7 +131,7 @@ export class ServerClient extends Core {
     });
     if (this.o.logs) d.routes.push(otlp('/v1/logs', 'resourceLogs', 'scopeLogs', 'logRecords', 'rejectedLogRecords'));
     if (this.o.traces) d.routes.push(otlp('/v1/traces', 'resourceSpans', 'scopeSpans', 'spans', 'rejectedSpans'));
-    this.ready = remoteConfig(this, (url) => this.fetch(url, { headers: { 'X-Tasalio-Key': this.o.key } })).then(() => undefined);
+    this.ready = remoteConfig(this, (url) => this.fetch(url, { headers: { 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` } })).then(() => undefined);
     this.start(defaults);
   }
 
@@ -163,7 +163,7 @@ export class ServerClient extends Core {
   send(path: string, body: string, compress: boolean): Promise<Reply> {
     return (async () => {
       const zipped = compress && body.length >= 1024 ? await gzip(body) : null;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Tasalio-Key': this.o.key };
+      const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` };
       if (zipped) headers['Content-Encoding'] = 'gzip';
       return post(this.fetch, this.o.host + path, { body: zipped ?? body, headers }, this.o.requestTimeoutMs);
     })();
@@ -333,7 +333,7 @@ export class ServerClient extends Core {
       if (!this.o.enabled || typeof token !== 'string' || !token) return false;
       const signal = status === 'ok' ? '' : `/${typeof status === 'number' ? Math.max(0, Math.min(255, Math.trunc(status))) : status}`;
       const url = `${this.o.host}/v1/check-ins/${encodeURIComponent(token)}${signal}${options.runId ? `?rid=${encodeURIComponent(options.runId)}` : ''}`;
-      const reply = await post(this.fetch, url, { body: options.body?.slice(0, 10_000) ?? '', headers: { 'Content-Type': 'text/plain' } }, this.o.requestTimeoutMs);
+      const reply = await post(this.fetch, url, { body: options.body?.slice(0, 10_000) ?? '', headers: { 'Content-Type': 'text/plain', 'User-Agent': `${this.lib}/${this.version}` } }, this.o.requestTimeoutMs);
       if (reply.status >= 200 && reply.status < 300) return true;
       this.log.warn(`heartbeat ping for ${token.slice(0, 6)}… answered ${reply.status || 'nothing'}`, 'checkIn');
       return false;
