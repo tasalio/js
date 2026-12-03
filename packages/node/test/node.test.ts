@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as sdk from '../src/index';
 import { expressErrorHandler } from '../src/express';
-import { waitUntil, wrapFetch } from '../src/server';
+import { waitUntil, withEnv, wrapFetch } from '../src/server';
 
 const sent: { path: string; body: Record<string, unknown> }[] = [];
 const transport = async (url: string, init: RequestInit) => {
@@ -334,4 +334,17 @@ it('withTasalio inside a request the http integration opened adds no second scop
   server.close();
   await sdk.flush();
   expect(spans().filter((s) => s['kind'] === 2).map((s) => s['name'])).toEqual(['GET /outer']);
+});
+
+describe('the release from the environment', () => {
+  const release = (vars: Record<string, string>) => withEnv({}, (name) => vars[name] || undefined).release;
+
+  it('reads spec section 23 in its order, skipping empty values and unexpanded names', () => {
+    expect(release({ GITHUB_SHA: 'gh', HEROKU_BUILD_COMMIT: 'heroku' })).toBe('heroku');
+    expect(release({ CI_COMMIT_SHA: 'main', CI_MERGE_REQUEST_SOURCE_BRANCH_SHA: 'mr' })).toBe('mr');
+    expect(release({ GIT_COMMIT: 'generic', BUILDKITE_COMMIT: 'bk' })).toBe('bk');
+    expect(release({ SOURCE_VERSION: ' ', GIT_COMMIT: 'GIT_COMMIT', BUILD_VCS_NUMBER: 'tc' })).toBe('tc');
+    expect(release({ FLY_IMAGE_REF: 'registry.fly.io/app:x' })).toBeUndefined();
+    expect(withEnv({ release: 'code' }, () => 'env').release).toBe('code');
+  });
 });
