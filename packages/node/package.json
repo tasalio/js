@@ -169,7 +169,8 @@
     "@opentelemetry/exporter-logs-otlp-http": "*",
     "@opentelemetry/exporter-trace-otlp-http": "*",
     "@opentelemetry/sdk-logs": "*",
-    "@opentelemetry/sdk-node": "*"
+    "@opentelemetry/sdk-node": "*",
+    "@opentelemetry/sdk-trace": "*"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/sdk-node": {
