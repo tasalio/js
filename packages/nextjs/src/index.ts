@@ -19,11 +19,11 @@ export interface TasalioNextOptions {
 }
 
 const appRequire = (dir: string) => globalThis.process.getBuiltinModule('module').createRequire(`${dir}/package.json`);
-const attempt = (run: () => unknown): boolean => {
+const attempt = <T>(run: () => T): T | undefined => {
   try {
-    return !!run();
+    return run();
   } catch {
-    return false;
+    return undefined;
   }
 };
 const hasCompileHook = (next: string): boolean => {
@@ -31,18 +31,16 @@ const hasCompileHook = (next: string): boolean => {
   return major > 15 || (major === 15 && minor >= 4);
 };
 
-function afterCompile(previous: Compile | undefined, { release, strict, deleteSourcemapsAfterUpload }: TasalioNextOptions): Compile {
+function afterCompile(previous: Compile | undefined, { release, strict, deleteSourcemapsAfterUpload }: TasalioNextOptions, cli: string | undefined, ownMaps: boolean): Compile {
   return async (metadata) => {
     await previous?.(metadata);
-    let cli: { tasalioNext(options: object): Compile };
-    try {
-      cli = appRequire(metadata.projectDir)('@tasalio/cli/next');
-    } catch {
-      const message = '[tasalio] @tasalio/cli could not be loaded from this app, so withTasalio() turned no browser source maps on, and no debug ids were stamped or maps uploaded. Install it with `npm i -D @tasalio/cli`';
+    if (cli === undefined) {
+      const message = '[tasalio] @tasalio/cli is not installed in this app, so withTasalio() turned no browser source maps on, and no debug ids were stamped or maps uploaded. Install it with `npm i -D @tasalio/cli`';
       if (strict) throw new Error(message);
       return console.warn(message);
     }
-    await cli.tasalioNext({ release, strict, deleteSourcemapsAfterUpload })(metadata);
+    const { tasalioNext } = appRequire(metadata.projectDir)(cli) as { tasalioNext(options: object): Compile };
+    await tasalioNext({ release, strict, deleteSourcemapsAfterUpload, ownMaps })(metadata);
   };
 }
 
@@ -53,10 +51,12 @@ export function withTasalio<T>(config: T = {} as T, options: TasalioNextOptions 
   const app = appRequire(globalThis.process.cwd());
   const off = options.sourceMaps === false || /^(1|true|yes|on)$/i.test((process.env['TASALIO_DISABLE'] ?? '').trim());
   // Next has the hook the upload runs from since 15.4. Browser maps left in `.next/static` are served to anyone,
-  // so they are made only when @tasalio/cli is there to delete them.
+  // so they are made only when @tasalio/cli is there to delete them, and it is told they are its to delete.
   if (!off && attempt(() => hasCompileHook(app('next/package.json').version))) {
-    if (out['productionBrowserSourceMaps'] === undefined && attempt(() => app.resolve('@tasalio/cli/next'))) out['productionBrowserSourceMaps'] = true;
-    out.compiler = { ...out.compiler, runAfterProductionCompile: afterCompile(out.compiler?.runAfterProductionCompile, options) };
+    const cli = attempt(() => app.resolve('@tasalio/cli/next'));
+    const made = cli !== undefined && out['productionBrowserSourceMaps'] === undefined;
+    if (made) out['productionBrowserSourceMaps'] = true;
+    out.compiler = { ...out.compiler, runAfterProductionCompile: afterCompile(out.compiler?.runAfterProductionCompile, options, cli, made && options.deleteSourcemapsAfterUpload !== false) };
   }
   const tunnel = options.tunnelRoute?.replace(/\/+$/, '');
   if (tunnel) {
