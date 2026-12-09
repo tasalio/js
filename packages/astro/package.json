@@ -1,6 +1,6 @@
 {
   "name": "@tasalio/astro",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Tasalio for Astro: page views, errors and events on every page, and server errors, logs and traces for on-demand routes.",
   "keywords": ["tasalio", "astro", "astro-integration", "withastro", "error-tracking", "analytics"],
   "homepage": "https://tasalio.com/docs/install/astro",

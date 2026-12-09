@@ -1,6 +1,6 @@
 {
   "name": "@tasalio/nextjs",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Tasalio for Next.js: errors, events, logs, traces and web analytics, App and Pages Router.",
   "keywords": ["tasalio", "nextjs", "error-tracking", "analytics", "instrumentation"],
   "homepage": "https://tasalio.com/docs/install/nextjs",
