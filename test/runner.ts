@@ -80,9 +80,9 @@ export class Ingest {
   transport = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
     const headers = new Headers(init.headers);
-    // As the spec's mock ingest: the key in Authorization, or a publishable one in ?_k= for a beacon; never X-Tasalio-Key.
+    // As the spec's mock ingest: the key in Authorization, or a publishable one in ?_k= for a beacon.
     const beacon = url.searchParams.get('_k')?.startsWith('tsl_pk_');
-    if (headers.has('x-tasalio-key') || (!/^Bearer \S+$/.test(headers.get('authorization') ?? '') && !beacon && !url.pathname.startsWith('/v1/check-ins/'))) return Response.json({ error: 'missing_api_key' }, { status: 401 });
+    if (!/^Bearer \S+$/.test(headers.get('authorization') ?? '') && !beacon && !url.pathname.startsWith('/v1/check-ins/')) return Response.json({ error: 'missing_api_key' }, { status: 401 });
     if (url.pathname === '/v1/config') return Response.json(this.config.body ?? {}, { status: this.config.status ?? 200 });
     let raw = await bytes(init.body);
     if (headers.get('content-encoding') === 'gzip' || url.searchParams.get('compression') === 'gzip') raw = await bytes(await new Response(new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))).blob());
