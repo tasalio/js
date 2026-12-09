@@ -64,6 +64,7 @@ describe('node fixtures', () => {
       await run(s.steps, call);
       check(s.expect ?? {}, ingest, { logged });
       for (const r of ingest.requests) expect(r.headers.get('user-agent'), r.path).toBe(`tasalio-node/${sdk.VERSION}`);
+      for (const r of ingest.requests.filter((r) => !r.path.startsWith('/v1/check-ins/'))) expect([r.headers.get('authorization'), r.query.size], r.path).toEqual([expect.stringMatching(/^Bearer tsl_sk_/), 0]);
       for (const c of Object.values(clients)) if (c.client !== sdk.getClient()) await c.client.close(0);
     });
   }

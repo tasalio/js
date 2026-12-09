@@ -118,5 +118,5 @@ export async function onRequestError(error: unknown, request: RequestInfo, conte
 /** For `@vercel/otel`: `new OTLPHttpJsonTraceExporter(tasalioExporter())` sends Next's own spans to Tasalio. */
 export function tasalioExporter(options: { key?: string; host?: string } = {}) {
   const host = (options.host ?? process.env['TASALIO_HOST'] ?? 'https://in.tasalio.com').replace(/\/+$/, '');
-  return { url: `${host}/v1/traces`, headers: { 'X-Tasalio-Key': options.key ?? process.env['TASALIO_KEY'] ?? '', 'User-Agent': `tasalio-nextjs/${VERSION}` } };
+  return { url: `${host}/v1/traces`, headers: { Authorization: `Bearer ${options.key ?? process.env['TASALIO_KEY'] ?? ''}`, 'User-Agent': `tasalio-nextjs/${VERSION}` } };
 }

@@ -147,7 +147,7 @@ export class ServerClient extends Core {
     });
     if (this.o.logs) d.routes.push(otlp('/v1/logs', 'resourceLogs', 'scopeLogs', 'logRecords', 'rejectedLogRecords'));
     if (this.o.traces) d.routes.push(otlp('/v1/traces', 'resourceSpans', 'scopeSpans', 'spans', 'rejectedSpans'));
-    this.ready = remoteConfig(this, async (url) => this.fetch(url, { headers: { 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` } })).then(() => undefined);
+    this.ready = remoteConfig(this, async (url) => this.fetch(url, { headers: { Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` } })).then(() => undefined);
     this.start(defaults);
   }
 
@@ -179,7 +179,7 @@ export class ServerClient extends Core {
   send(path: string, body: string, compress: boolean): Promise<Reply> {
     return (async () => {
       const zipped = compress && body.length >= 1024 ? await this.zip(body) : null;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` };
+      const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` };
       if (zipped) headers['Content-Encoding'] = 'gzip';
       return post(this.fetch, this.o.host + path, { body: (zipped ?? body) as BodyInit, headers }, this.o.requestTimeoutMs);
     })();

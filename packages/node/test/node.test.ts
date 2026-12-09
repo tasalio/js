@@ -128,10 +128,11 @@ describe('waitUntil', () => {
   });
 });
 
-it('the OpenTelemetry exporters it configures name the SDK in User-Agent', async () => {
+it('the OpenTelemetry exporters it configures carry the key in Authorization and name the SDK in User-Agent', async () => {
   const { exporterConfig } = await import('../src/otel');
   const c = exporterConfig({ key: 'tsl_sk_x', host: 'https://in.example' });
   expect([c.traces.userAgent, c.logs.userAgent]).toEqual([`tasalio-node/${sdk.VERSION}`, `tasalio-node/${sdk.VERSION}`]);
+  expect([c.traces.headers, c.logs.headers]).toEqual([{ Authorization: 'Bearer tsl_sk_x' }, { Authorization: 'Bearer tsl_sk_x' }]);
 });
 
 const listen = async (handler: http.RequestListener) => {

@@ -14,8 +14,7 @@ const newer = (want: string, have: string): boolean => {
  * or fill what the code left unset; it never raises what the code set.
  */
 export function remoteConfig(c: Core, get: (url: string) => Promise<Response>): Promise<Props> {
-  const url = `${c.o.host}/v1/config?_k=${encodeURIComponent(c.o.key)}`;
-  const load = get(url).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+  const load = get(`${c.o.host}/v1/config`).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
   return within(load, c.o.requestTimeoutMs, {}).then((body) => {
     c.guard('remote config', () => apply(c, isObj(body) ? body : {}));
     return isObj(body) ? body : {};

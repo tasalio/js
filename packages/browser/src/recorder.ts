@@ -1,7 +1,7 @@
 import { record as rrweb } from '@rrweb/record';
 import { gzip } from '@tasalio/core/http';
 import { bytes as size, fnv, isObj, str, timer as later, uuid, type Props } from '@tasalio/core/util';
-import { keepalive, type BrowserClient } from './client';
+import type { BrowserClient } from './client';
 import type { ReplaySettings } from './replay';
 import { VERSION } from './version';
 
@@ -193,11 +193,8 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
       if (!zipped) return void c.log.debug('replay: a segment could not be compressed and was dropped');
       const body = new Blob([JSON.stringify(meta), '\n', zipped], { type: 'text/plain' });
       for (let tries = 0; tries < 3; tries++) {
-        const release = keepalive(body.size);
-        const status = await c
-          .fetch(`${c.o.host}/v1/replay?_k=${encodeURIComponent(c.o.key)}`, { method: 'POST', body, credentials: 'omit', redirect: 'manual', keepalive: !!release })
-          .then((r) => r.status, () => 0)
-          .finally(() => release?.());
+        if (document.visibilityState === 'hidden' && c.beacon('/v1/replay', body)) break;
+        const status = await c.fetch(`${c.o.host}/v1/replay`, { method: 'POST', body, headers: c.auth(), credentials: 'omit', redirect: 'manual' }).then((r) => r.status, () => 0);
         if (status === 403 || status === 409 || status === 429) return stop(`the server answered ${status}`);
         if (status !== 503 && status !== 0) break;
         await new Promise((r) => setTimeout(r, 1000 * 2 ** tries));

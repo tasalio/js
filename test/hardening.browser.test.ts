@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { nativeFetch } from '../packages/core/src/patch';
 import * as sdk from '../packages/browser/src/index';
 import { replay } from '../packages/browser/src/replay';
@@ -64,7 +64,26 @@ it('registered properties follow another tab', async () => {
   expect(c.page.props).toEqual({ plan: 'team' });
 });
 
-it('page exit sends everything within one keepalive budget, and keeps records until they are accepted', async () => {
+it('page exit goes by sendBeacon with the publishable key in the query, and drops what the browser took', async () => {
+  const beacons: { url: URL; body: string }[] = [];
+  const spy = vi.spyOn(navigator, 'sendBeacon').mockImplementation((url, body) => (beacons.push({ url: new URL(String(url)), body: String(body) }), true));
+  try {
+    const { c } = start({ transport: undefined, flushIntervalMs: 60_000 });
+    for (let i = 0; i < 3; i++) sdk.track('exit', { i });
+    sdk.captureException(new Error('exit'));
+    c.hide();
+    expect(beacons.map((b) => [b.url.pathname, b.url.search])).toEqual([
+      ['/v1/errors', '?_k=tsl_pk_test'],
+      ['/v1/batch', '?_k=tsl_pk_test'],
+    ]);
+    expect(JSON.parse(beacons[1]!.body)['batch'].filter((e: { name: string }) => e.name === 'exit')).toHaveLength(3);
+    expect(c.d!.size).toBe(0);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('page exit through a custom transport sends everything with Authorization, and keeps records until they are accepted', async () => {
   const seen: RequestInit[] = [];
   const ingest = new Ingest();
   let release!: () => void;
@@ -74,10 +93,8 @@ it('page exit sends everything within one keepalive budget, and keeps records un
   for (let i = 0; i < 60; i++) sdk.captureException(new Error(`exit ${i} ${'x'.repeat(2000)}`));
   for (let i = 0; i < 100; i++) sdk.track('exit', { i, pad: 'y'.repeat(500) });
   c.hide();
-  const kept = seen.filter((r) => r.keepalive).reduce((n, r) => n + new TextEncoder().encode(String(r.body)).length, 0);
-  expect(kept).toBeLessThanOrEqual(60_000);
   expect(seen.length).toBeGreaterThan(2);
-  expect(seen.every((r) => r.redirect === 'manual')).toBe(true);
+  expect(seen.every((r) => r.redirect === 'manual' && new Headers(r.headers).get('authorization') === 'Bearer tsl_pk_test')).toBe(true);
   expect(c.d!.size).toBe(160);
   release();
   for (let i = 0; i < 100 && c.d!.size; i++) await tick(10);

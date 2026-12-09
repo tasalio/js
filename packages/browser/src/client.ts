@@ -3,7 +3,7 @@ import { DEVICE_DEFAULTS, DeviceClient, type DeviceOptions, type Saved } from '@
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import type { Integration } from '@tasalio/core/options';
 import { nativeFetch } from '@tasalio/core/patch';
-import { bytes, now, timer, uuid, type Props } from '@tasalio/core/util';
+import { attempt, now, timer, uuid, type Props } from '@tasalio/core/util';
 import { peek as stored, stores, type Persistence } from './storage';
 import { VERSION } from './version';
 
@@ -23,18 +23,6 @@ export interface BrowserOptions extends DeviceOptions {
 }
 
 const SCHEMA = { respectDoNotTrack: 'b', crossSubdomainCookie: 'b', autocapture: 'b' } as const;
-
-let kept = 0;
-/**
- * Keepalive requests share one 64 KiB budget across the page, counted in bytes; one over it never starts.
- * Returns the release when `n` more bytes fit, or `undefined`: that request goes without keepalive.
- */
-export function keepalive(n: number): (() => void) | undefined {
-  if (kept + n > 60_000) return undefined;
-  kept += n;
-  let done = false;
-  return () => void (done || ((done = true), (kept -= n)));
-}
 
 /** The page's address as records carry it: origin and path, plus the route of a hash router (`#/users/42`). */
 export const here = (): string => location.origin + location.pathname + (/^#!?\//.test(location.hash) ? location.hash.split('?')[0] : '');
@@ -72,7 +60,7 @@ export class BrowserClient extends DeviceClient {
     addEventListener('pageshow', (e) => e.persisted && (this.mark(), this.props()));
     addEventListener('storage', (e) => (e.key === 'tsl_props' || e.key === null) && this.props());
     addEventListener('online', () => this.d?.online());
-    this.ready = remoteConfig(this, (url) => this.fetch(url, { credentials: 'omit' })).then((body) => void (this.remote = body));
+    this.ready = remoteConfig(this, (url) => this.fetch(url, { credentials: 'omit', headers: this.auth() })).then((body) => void (this.remote = body));
     this.start(defaults);
   }
 
@@ -115,25 +103,22 @@ export class BrowserClient extends DeviceClient {
     return navigator.onLine !== false;
   }
 
+  auth(): Record<string, string> {
+    return { Authorization: `Bearer ${this.o.key}` };
+  }
+
   /**
-   * CORS-simple, so never preflighted: `text/plain`, the key and the encoding in the query (spec section 15.2).
-   * `keepalive` while the page's budget allows, so a send survives the page closing. A hidden page skips
-   * gzip, which is asynchronous and may not finish before the page is frozen.
+   * The key in `Authorization`, which costs one preflight that ingest lets the browser cache (spec section 15.2).
+   * A hidden page skips gzip, which is asynchronous and may not finish before the page is frozen.
    */
   async send(path: string, body: string, compress: boolean) {
     const zipped = compress && body.length >= 1024 && document.visibilityState !== 'hidden' ? await gzip(body) : null;
-    const data = zipped ?? body;
-    const release = keepalive(zipped ? zipped.byteLength : bytes(body));
-    try {
-      return await post(
-        this.fetch,
-        `${this.o.host}${path}?_k=${encodeURIComponent(this.o.key)}${zipped ? '&compression=gzip' : ''}`,
-        { body: data, headers: { 'Content-Type': 'text/plain' }, keepalive: !!release },
-        this.o.requestTimeoutMs,
-      );
-    } finally {
-      release?.();
-    }
+    return post(this.fetch, this.o.host + path, { body: zipped ?? body, headers: { ...this.auth(), 'Content-Type': 'text/plain', ...(zipped ? { 'Content-Encoding': 'gzip' } : {}) } }, this.o.requestTimeoutMs);
+  }
+
+  /** `sendBeacon` outlives the page but sets no headers, so the publishable key rides in `?_k=`. Never past a custom transport. */
+  beacon(path: string, body: BodyInit): boolean {
+    return !this.o.transport && attempt(() => navigator.sendBeacon(`${this.o.host}${path}?_k=${encodeURIComponent(this.o.key)}`, body), false);
   }
 
   /** Hidden is often not the end (another tab, another app): report engagement, then the usual flush, which retries. */
@@ -146,9 +131,10 @@ export class BrowserClient extends DeviceClient {
   }
 
   /**
-   * The page is going: send everything not already on its way at once, split to fit the keepalive budget.
-   * Records stay queued, and persisted, until ingest accepts them; a next page sends what this one could
-   * not, and ingest drops a repeated `event_id`. Holds and a stopped client are honoured as ever.
+   * The page is going: send everything not already on its way at once, by `sendBeacon` in chunks while the
+   * browser takes them. What it refuses goes by `fetch` and stays queued, and persisted, until ingest accepts
+   * it; a next page sends what this one could not, and ingest drops a repeated `event_id`. Holds and a
+   * stopped client are honoured as ever.
    */
   hide(): void {
     this.guard('page hide', () => {
@@ -160,11 +146,16 @@ export class BrowserClient extends DeviceClient {
         let rest = r.q.filter((e) => !d.inflight.has(e)).slice(0, r.max);
         do {
           let n = 0;
-          for (let size = 2000; n < rest.length && size + rest[n]!.n <= 60_000 - kept; ) size += rest[n++]!.n;
+          for (let size = 2000; n < rest.length && size + rest[n]!.n <= 60_000; ) size += rest[n++]!.n;
           const chunk = rest.slice(0, n || rest.length);
           rest = rest.slice(chunk.length);
           const { body, taken } = d.body(r, chunk);
           if (!chunk.length && !taken) break;
+          if (this.beacon(r.path, body)) {
+            d.remove(chunk);
+            d.commit(taken);
+            continue;
+          }
           for (const e of chunk) d.inflight.add(e);
           void this.send(r.path, body, false).then((reply) => {
             for (const e of chunk) d.inflight.delete(e);

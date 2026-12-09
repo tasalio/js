@@ -26,7 +26,7 @@ export function exporterConfig(options: { key?: string; host?: string } = {}) {
   const key = options.key ?? process.env['TASALIO_KEY'] ?? '';
   const host = (options.host ?? process.env['TASALIO_HOST'] ?? 'https://in.tasalio.com').replace(/\/+$/, '');
   const userAgent = `tasalio-node/${VERSION}`;
-  return { traces: { url: `${host}/v1/traces`, headers: { 'X-Tasalio-Key': key }, userAgent }, logs: { url: `${host}/v1/logs`, headers: { 'X-Tasalio-Key': key }, userAgent } };
+  return { traces: { url: `${host}/v1/traces`, headers: { Authorization: `Bearer ${key}` }, userAgent }, logs: { url: `${host}/v1/logs`, headers: { Authorization: `Bearer ${key}` }, userAgent } };
 }
 
 /**

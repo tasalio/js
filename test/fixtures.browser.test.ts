@@ -53,7 +53,7 @@ describe('browser fixtures', () => {
     wipe();
   });
 
-  it('sends a gzipped batch as a simple request', async () => {
+  it('sends a gzipped batch with the key in Authorization', async () => {
     const seen: { url: URL; init: RequestInit }[] = [];
     const ingest = new Ingest();
     const transport = (url: string, init: RequestInit = {}) => (seen.push({ url: new URL(url), init }), ingest.transport(url, init));
@@ -63,9 +63,8 @@ describe('browser fixtures', () => {
     await vi.advanceTimersByTimeAsync(0);
     await sdk.flush();
     const batch = seen.find((r) => r.url.pathname === '/v1/batch')!;
-    expect(batch.url.searchParams.get('compression')).toBe('gzip');
-    expect(batch.url.searchParams.get('_k')).toBe('tsl_pk_test');
-    expect([...new Headers(batch.init.headers)]).toEqual([['content-type', 'text/plain']]);
+    expect(batch.url.search).toBe('');
+    expect([...new Headers(batch.init.headers)]).toEqual([['authorization', 'Bearer tsl_pk_test'], ['content-encoding', 'gzip'], ['content-type', 'text/plain']]);
     expect(ingest.requests.map((r) => r.text).join().match(/xxxxxxxxxx"/g)).toHaveLength(20);
   });
 
@@ -112,8 +111,8 @@ describe('browser fixtures', () => {
       await run(s.steps, call);
       check(s.expect ?? {}, ingest, { logged, storage });
       for (const r of sent) {
-        expect(r.headers.filter((h) => h !== 'content-type: text/plain'), `${r.url} would be preflighted`).toEqual([]);
-        expect(new URL(r.url).searchParams.get('_k'), r.url).toBe('tsl_pk_test');
+        expect(r.headers, r.url).toContain('authorization: Bearer tsl_pk_test');
+        expect(new URL(r.url).search, r.url).toBe('');
       }
     });
   }
