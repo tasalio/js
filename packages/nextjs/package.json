@@ -4,6 +4,8 @@
   "description": "Tasalio for Next.js: errors, events, logs, traces and web analytics, App and Pages Router.",
   "keywords": ["tasalio", "nextjs", "error-tracking", "analytics", "instrumentation"],
   "homepage": "https://tasalio.com/docs/install/nextjs",
+  "repository": { "type": "git", "url": "git+https://github.com/tasalio/js.git", "directory": "packages/nextjs" },
+  "bugs": "https://github.com/tasalio/js/issues",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

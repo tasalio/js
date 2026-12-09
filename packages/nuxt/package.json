@@ -4,6 +4,8 @@
   "description": "Tasalio for Nuxt and Nitro: errors, events, logs, traces and web analytics, with page views by route.",
   "keywords": ["tasalio", "nuxt", "nitro", "vue", "error-tracking", "analytics"],
   "homepage": "https://tasalio.com/docs/install/nuxt",
+  "repository": { "type": "git", "url": "git+https://github.com/tasalio/js.git", "directory": "packages/nuxt" },
+  "bugs": "https://github.com/tasalio/js/issues",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

@@ -15,6 +15,12 @@
     "cloudflare-workers"
   ],
   "homepage": "https://tasalio.com/docs/install/node",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tasalio/js.git",
+    "directory": "packages/node"
+  },
+  "bugs": "https://github.com/tasalio/js/issues",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

@@ -4,6 +4,8 @@
   "description": "Tasalio for SvelteKit: errors from hooks, loads and endpoints, page views by route, traces and logs joined to the page.",
   "keywords": ["tasalio", "sveltekit", "svelte", "error-tracking", "analytics"],
   "homepage": "https://tasalio.com/docs/install/sveltekit",
+  "repository": { "type": "git", "url": "git+https://github.com/tasalio/js.git", "directory": "packages/sveltekit" },
+  "bugs": "https://github.com/tasalio/js/issues",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
