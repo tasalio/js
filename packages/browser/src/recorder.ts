@@ -16,6 +16,19 @@ const at = (line: string) => Number(/"timestamp":(\d+)/.exec(line)?.[1] ?? Date.
 const INPUTS = Object.fromEntries(
   'color date datetime-local email month number range search tel text time url week textarea select password hidden file'.split(' ').map((t) => [t, true]),
 );
+// Attributes that carry what a page says: masked wherever its text is. A link keeps its origin, never its path.
+const WORDS = /^(?:aria-label|aria-description|title|alt|placeholder|value|data-.+)$/;
+const LINKS = /^(?:href|src|srcset|action)$/;
+const veil = (tag: string, name: string, value: string) => {
+  if (!LINKS.test(name)) return value.replace(/\S/g, '*');
+  if (tag === 'link') return value;
+  try {
+    const u = new URL(value, location.href);
+    return /^https?:$/.test(u.protocol) ? `${u.origin}/*` : '*';
+  } catch {
+    return '*';
+  }
+};
 const ss = {
   get: (k: string) => {
     try {
@@ -87,6 +100,20 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
       c.log.debug(`replay: an event was skipped: ${str(error)}`);
     }
   };
+  const masked = (el: Element | null) => !el || ((o.maskAllText || !!el.closest(o.mask)) && !(o.unmask && el.closest(o.unmask)));
+  const scrub = (id: unknown, attributes: unknown) => {
+    const el = rrweb.mirror.getNode(id as number) as Element | null;
+    if (!isObj(attributes) || !masked(el)) return;
+    const tag = el?.tagName.toLowerCase() ?? '';
+    for (const [name, value] of Object.entries(attributes)) {
+      if (typeof value === 'string' && value && (WORDS.test(name) || LINKS.test(name))) attributes[name] = veil(tag, name, value);
+    }
+  };
+  const walk = (node: Props) => {
+    if (node['type'] === 2) scrub(node['id'], node['attributes']);
+    for (const child of (node['childNodes'] as Props[] | undefined) ?? []) walk(child);
+  };
+
   const take = (e: Event, checkout?: boolean) => {
     // A checkout that never delivers its full snapshot leaves rrweb stuck: start it again.
     if (e.type === 4) watchdog ??= later(() => ((watchdog = undefined), mode && (c.log.debug('replay: no full snapshot, restarting'), start())), 5000);
@@ -115,6 +142,11 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
     }
     if (e.type === 4 && typeof e.data?.['href'] === 'string') url((e.data['href'] = strip(e.data['href'])));
     lastInput ||= e.timestamp;
+    if (e.type === 2) walk(e.data!['node'] as Props);
+    if (source === 0) {
+      for (const a of (e.data!['adds'] as Props[] | undefined) ?? []) walk(a['node'] as Props);
+      for (const a of (e.data!['attributes'] as Props[] | undefined) ?? []) scrub(a['id'], a['attributes']);
+    }
     const line = JSON.stringify(e);
     const weight = size(line);
     lines.push(line);
