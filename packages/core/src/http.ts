@@ -43,9 +43,12 @@ export async function post(fetch: Fetch, url: string, init: RequestInit, timeout
  * the gzip header, since a broken stream has produced garbage without an error.
  */
 export async function gzip(text: string): Promise<Uint8Array<ArrayBuffer> | null> {
+  // Read off globalThis: Next's Edge Runtime has no CompressionStream, and its build reports every use of the bare name.
+  const Gzip = globalThis.CompressionStream;
+  if (!Gzip) return null;
   for (const source of [() => new Blob([text]).stream(), () => new Response(text).body!]) {
     try {
-      const out = new Uint8Array(await new Response(source().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+      const out = new Uint8Array(await new Response(source().pipeThrough(new Gzip('gzip'))).arrayBuffer());
       if (out[0] === 0x1f && out[1] === 0x8b) return out;
     } catch {
       // the next source, or none

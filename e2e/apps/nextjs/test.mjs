@@ -9,6 +9,7 @@ const env = { TASALIO_KEY: 'tsl_sk_e2e', NEXT_PUBLIC_TASALIO_KEY: 'tsl_pk_e2e', 
 const build = spawnSync('npx', ['next', 'build'], { env: { ...process.env, ...env }, encoding: 'utf8' });
 console.log(build.stdout + build.stderr);
 assert.equal(build.status, 0, 'next build');
+assert.doesNotMatch(build.stdout + build.stderr, /encountered \d+ warning|Compiled with warnings/, 'the build compiles without a warning');
 assert.deepEqual(globSync('.next/static/**/*.map'), [], 'no source maps are served: @tasalio/cli is not here to upload and delete them');
 const port = await freePort();
 const server = await start('npx', ['next', 'start', '-p', String(port)], { env, ready: /Ready in/ });
