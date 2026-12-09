@@ -275,6 +275,8 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
   save();
   start();
   if (!mode) return () => undefined;
+  // A session buffering since an unsampled page records once a page samples it, keeping the buffered minute.
+  if (mode === 'buffer' && sampled) convert();
 
   const onPark = () => {
     if (mode === 'buffer' && bytes && bytes < 1 << 20) ss.set(PARKED, { s: session, tab: c.tab, id, lines, n, u: urls });

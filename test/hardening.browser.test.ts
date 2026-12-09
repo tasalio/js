@@ -329,3 +329,22 @@ it('a failing ingest never reaches the page: down, slow, 500, 429, 413, reset, g
     removeEventListener('unhandledrejection', catcher);
   }
 });
+
+it('replay records a resumed session once it is sampled, as on moving from an unsampled page to a sampled one', async () => {
+  document.body.innerHTML = '<p>page</p>';
+  const replays = (ingest: Ingest) => ingest.requests.filter((r) => r.path === '/v1/replay');
+  const first = start({ integrations: [replay({ sampleRate: 0, onErrorSampleRate: 1, minimumDurationMs: 0 })] });
+  await tick(50);
+  await sdk.flush();
+  expect(replays(first.ingest)).toHaveLength(0);
+  dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+  await first.c.close(0);
+  delete (globalThis as { __tasalio__?: unknown }).__tasalio__;
+  expect(JSON.parse(sessionStorage.getItem('tsl_replay')!).m).toBe('buffer');
+
+  const second = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+  await tick(50);
+  await sdk.flush();
+  expect(replays(second.ingest).length).toBeGreaterThan(0);
+  document.body.innerHTML = '';
+});
