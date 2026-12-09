@@ -30,4 +30,16 @@ export { default } from '@tasalio/nuxt/server';
 
 On Vercel, Netlify, Cloudflare and other serverless or edge presets, records are flushed through the platform's `waitUntil` before the function freezes; on a long-running Node server they are sent in the background.
 
+## Session replay and web vitals
+
+```ts
+// nuxt.config.ts
+export default defineNuxtConfig({
+  modules: ['@tasalio/nuxt'],
+  runtimeConfig: { public: { tasalio: { replay: { sampleRate: 0.1 }, webVitals: true } } },
+});
+```
+
+`replay` is `true` or the options of `replay()`: `sampleRate`, `onErrorSampleRate`, `minimumDurationMs`, `maskAllText`, `blockSelector` and `maskSelector`, as in [`@tasalio/browser`](https://www.npmjs.com/package/@tasalio/browser). The code of each is loaded only when its option is set, and the recorder only when a session is recorded. Web vitals are LCP, INP, CLS, FCP and TTFB.
+
 Supported: Nuxt 3.7 and 4, plain Nitro apps, Node `^22.22.0 || >=24.13.0`. Before 1.0 a minor release may change the API; see the changelog.

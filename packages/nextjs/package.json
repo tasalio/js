@@ -25,9 +25,17 @@
       "import": { "types": "./dist/otel.d.ts", "default": "./dist/otel.js" },
       "require": { "types": "./dist/otel.d.cts", "default": "./dist/otel.cjs" }
     },
+    "./replay": {
+      "import": { "types": "./dist/replay.d.ts", "default": "./dist/replay.js" },
+      "require": { "types": "./dist/replay.d.cts", "default": "./dist/replay.cjs" }
+    },
+    "./web-vitals": {
+      "import": { "types": "./dist/web-vitals.d.ts", "default": "./dist/web-vitals.js" },
+      "require": { "types": "./dist/web-vitals.d.cts", "default": "./dist/web-vitals.cjs" }
+    },
     "./package.json": "./package.json"
   },
-  "typesVersions": { "*": { "client": ["./dist/client.d.cts"], "otel": ["./dist/otel.d.cts"] } },
+  "typesVersions": { "*": { "client": ["./dist/client.d.cts"], "replay": ["./dist/replay.d.cts"], "web-vitals": ["./dist/web-vitals.d.cts"], "otel": ["./dist/otel.d.cts"] } },
   "files": ["dist", "README.md", "LICENSE"],
   "scripts": {
     "build": "rm -rf dist && tsup",
