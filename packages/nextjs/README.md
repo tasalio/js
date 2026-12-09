@@ -77,7 +77,7 @@ With `@tasalio/cli` installed, `withTasalio()` turns on browser source maps and,
 | Option | Default | |
 |---|---|---|
 | `tunnelRoute` | none | Serve ingest from your own domain under this path, past ad blockers. Set the browser's `host` to it |
-| `host` | `https://in.tasalio.com` | Ingest address the tunnel forwards to |
+| `host` | `TASALIO_HOST`, else `https://in.tasalio.com` | Ingest address the tunnel forwards to |
 | `sourceMaps` | `true` | `false` turns off maps, debug ids and the upload (`TASALIO_DISABLE`) |
 | `release` | detected | The release the maps are filed under |
 | `strict` | `false` | Fail the build when stamping or uploading fails (`TASALIO_STRICT`) |
