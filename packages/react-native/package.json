@@ -26,7 +26,7 @@
   "typesVersions": { "*": { "expo-router": ["./dist/expo-router.d.cts"] } },
   "files": ["dist", "README.md", "LICENSE"],
   "scripts": {
-    "build": "node ../../scripts/version.mjs && tsup",
+    "build": "tsup",
     "typecheck": "tsc -p tsconfig.json"
   },
   "peerDependencies": {
