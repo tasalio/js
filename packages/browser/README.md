@@ -24,7 +24,7 @@ identify('user-42', { email: 'a@b.co' });
 | `@tasalio/browser/replay` | `init({ integrations: [replay({ sampleRate: 0.1, onErrorSampleRate: 1 })] })`; the recorder loads on demand |
 | `@tasalio/browser/web-vitals` | `init({ integrations: [webVitals()] })`: LCP, INP (with the blocking script), CLS, FCP, TTFB |
 
-`replay()` and `webVitals()` go in `init`'s `integrations`. Where something else calls `init` for you (the Nuxt module, the Astro integration), add one afterwards with `addIntegration(webVitals())`.
+`replay()` and `webVitals()` go in `init`'s `integrations`, or into a client that is already running with `addIntegration(webVitals())`.
 
 Typed events: `declare module '@tasalio/browser' { interface TasalioEvents { signed_up: { plan: string } } }`.
 
