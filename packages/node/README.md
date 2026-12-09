@@ -28,7 +28,7 @@ init({ service: 'api' });
 | Cloudflare Workers | `export default { fetch: withTasalio(handler) }`; the key comes from the `TASALIO_KEY` binding |
 | Vercel and Netlify functions | `init()`; each response hands its flush to `waitUntil` |
 | AWS Lambda | `export const handler = wrapHandler(async (event, context) => …)` |
-| OpenTelemetry | `await register()` from `@tasalio/node/otel` (needs `@opentelemetry/sdk-node` and the OTLP HTTP exporters) |
+| OpenTelemetry | `await register()` from `@tasalio/node/otel` starts the OpenTelemetry Node SDK with its default instrumentations, exporting to Tasalio. It loads `@opentelemetry/sdk-node`, `sdk-trace`, `sdk-logs`, `exporter-trace-otlp-http`, `exporter-logs-otlp-http` and `auto-instrumentations-node`, which the app installs |
 
 Next.js, Nuxt, SvelteKit, Astro, React Router and TanStack Start have their own packages: `@tasalio/nextjs`, `@tasalio/nuxt`, and so on.
 
