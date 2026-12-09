@@ -16,7 +16,7 @@ try {
   await page.waitForSelector('#name:text("User 3")');
   await page.click('#save');
   await page.waitForSelector('#failed');
-  await page.waitForTimeout(1000);
+  await page.waitForTimeout(6000);
   await page.close({ runBeforeUnload: true });
 
   const home = await find('/v1/batch', (e) => e.name === '$pageview' && e.context.$route === '/', 'the first $pageview with $route /');
@@ -36,6 +36,8 @@ try {
   await find('/v1/traces', (s) => s.kind === 2 && s.name === 'POST /users/:id' && s.traceId === saving.trace_id && s.status.code === 2, 'the failed action span on the page trace');
   await find('/v1/traces', (s) => s.name === 'load user' && s.traceId === span.traceId, 'the loader span');
   assert.equal((await items('/v1/errors')).filter((e) => e.exceptions[0].value === 'Unexpected Server Error').length, 0, 'the browser does not report the server error again');
+  await find('/v1/replay', (r) => r.seq === 0, 'replay segment 0');
+  await find('/v1/batch', (e) => e.name === '$web_vital', 'a web vital');
   console.log('react-router: page views by route pattern, loader span and log, action error, all on the page trace and device');
 } finally {
   await browser.close();

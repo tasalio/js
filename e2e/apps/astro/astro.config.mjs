@@ -6,5 +6,5 @@ import { defineConfig } from 'astro/config';
 export default defineConfig({
   output: 'server',
   adapter: node({ mode: 'standalone' }),
-  integrations: [react(), tasalio({ host: process.env.INGEST, filterBots: false, flushIntervalMs: 500 })],
+  integrations: [react(), tasalio({ host: process.env.INGEST, filterBots: false, flushIntervalMs: 500, replay: { sampleRate: 1 }, webVitals: true })],
 });
