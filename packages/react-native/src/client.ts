@@ -78,7 +78,7 @@ export class MobileClient extends DeviceClient {
       this.waiting = undefined;
     });
     this.ready = this.loaded
-      .then(() => remoteConfig(this, (url) => this.fetch(url, { headers: { 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` } })))
+      .then(() => remoteConfig(this, (url) => this.fetch(url, { headers: { Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` } })))
       .then(() => undefined, () => undefined);
   }
 
@@ -134,7 +134,7 @@ export class MobileClient extends DeviceClient {
 
   async send(path: string, body: string, compress: boolean) {
     const zipped = compress && body.length >= 1024 ? await gzip(body) : null;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Tasalio-Key': this.o.key, 'User-Agent': `${this.lib}/${this.version}` };
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` };
     if (zipped) headers['Content-Encoding'] = 'gzip';
     return post(this.fetch, this.o.host + path, { body: zipped ?? body, headers }, this.o.requestTimeoutMs);
   }

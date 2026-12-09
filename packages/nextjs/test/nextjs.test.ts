@@ -167,7 +167,7 @@ describe('register', () => {
     expect(node.init).toHaveBeenCalledWith({ release: 'r', traces: false });
     const config = otel.registerOTel.mock.calls[0]![0] as { serviceName: string; traceExporter: { config: unknown }; spanProcessors: [string, { onStart(s: unknown): void }] };
     expect(config.serviceName).toBe('shop');
-    expect(config.traceExporter.config).toEqual({ url: 'https://in.example/v1/traces', headers: { 'X-Tasalio-Key': 'tsl_sk_x', 'User-Agent': 'tasalio-nextjs/1.2.3' } });
+    expect(config.traceExporter.config).toEqual({ url: 'https://in.example/v1/traces', headers: { Authorization: 'Bearer tsl_sk_x', 'User-Agent': 'tasalio-nextjs/1.2.3' } });
     const span = { setAttributes: vi.fn() };
     config.spanProcessors[1].onStart(span);
     expect(span.setAttributes).toHaveBeenCalledWith({ 'user.id': 'u1', 'device.id': 'd1', 'tasalio.device_id': 'd1', 'session.id': 's1' });
