@@ -96,7 +96,7 @@ export abstract class Core {
     }
     if (!/^[a-z0-9:/.\-[\]]+$/i.test(this.o.host) && !this.o.host.startsWith('/')) this.log.warn(`host "${this.o.host}" is not an address`);
     this.o.host = this.o.host.replace(/\/+$/, '');
-    const context = JSON.stringify({ $lib: lib, $lib_version: version, $spec: '1.3.0', $environment: this.o.environment, ...(this.o.release ? { $release: this.o.release } : {}) });
+    const context = JSON.stringify({ $lib: lib, $lib_version: version, $spec: '1.4.0', $environment: this.o.environment, ...(this.o.release ? { $release: this.o.release } : {}) });
     this.d = new Dispatcher({
       send: (path, body, gzip) => this.send(path, body, gzip),
       log: this.log,
