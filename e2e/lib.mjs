@@ -21,7 +21,7 @@ process.on('exit', () => children.forEach((c) => c.kill('SIGKILL')));
 /** Starts a command and resolves once its output matches `ready`. */
 export function start(cmd, args, { cwd, env = {}, ready = /listening|ready|started|Local:/i, timeout = 120_000 } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    const child = spawn(cmd, args, { cwd, env: { ...process.env, NO_COLOR: '1', ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     children.push(child);
     let out = '';
     const timer = setTimeout(() => reject(new Error(`${cmd} ${args.join(' ')} did not start:\n${out.slice(-3000)}`)), timeout);
