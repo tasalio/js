@@ -358,3 +358,13 @@ describe('the release from the environment', () => {
     expect(withEnv({ release: 'code' }, () => 'env').release).toBe('code');
   });
 });
+
+it('console capture prints like console: placeholders, objects scrubbed and bounded, an Error with its stack', async () => {
+  sdk.init({ key: 'tsl_sk_test', host: 'https://ingest.test', transport, processHandlers: false, contextLines: 0, captureConsole: true });
+  console.warn('signed in %s', 'u1', { password: 'hunter2', deep: { a: { b: { c: 'gone' } } } }, new Error('boom'));
+  await sdk.flush();
+  const logs = sent.filter((s) => s.path === '/v1/logs').flatMap((s) => (s.body as { resourceLogs: { scopeLogs: { logRecords: { body: { stringValue: string } }[] }[] }[] }).resourceLogs[0]!.scopeLogs[0]!.logRecords);
+  const line = logs[0]!.body.stringValue;
+  expect(line).toMatch(/^signed in u1 \{ password: '\[Filtered\]', deep: \{ a: \{ b: '\[Object\]' \} \} \} Error: boom\n    at /);
+});
+

@@ -5,12 +5,14 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
 import { isMainThread, threadId } from 'node:worker_threads';
+import { formatWithOptions } from 'node:util';
 import { gzip } from 'node:zlib';
 import type { Category } from '@tasalio/core/dispatcher';
 import type { Exception } from '@tasalio/core/errors';
 import { capture } from '@tasalio/core/errors';
+import { clean } from '@tasalio/core/normalize';
 import type { Fetch } from '@tasalio/core/http';
-import { MAX_AGE_MS } from '@tasalio/core/limits';
+import { MAX_AGE_MS, MAX_DEPTH, MAX_STRING } from '@tasalio/core/limits';
 import type { Integration } from '@tasalio/core/options';
 import type { Scope } from '@tasalio/core/scope';
 import { now, str, within } from '@tasalio/core/util';
@@ -222,6 +224,8 @@ export const processIntegration = (): Integration => ({
   }) as Integration['setup'],
 });
 
+const FORMAT = { depth: MAX_DEPTH, maxStringLength: MAX_STRING, maxArrayLength: 100, breakLength: Infinity };
+
 /** `console.*` lines become logs. Opt in with `captureConsole: true`. */
 export const consoleIntegration = (): Integration => ({
   name: 'console',
@@ -236,7 +240,9 @@ export const consoleIntegration = (): Integration => ({
         if (!busy) {
           busy = true;
           const error = args.find((a) => a instanceof Error);
-          c.log_(level, args.map((a) => (typeof a === 'string' ? a : a instanceof Error ? a.message : str(a))).join(' '), error ? { exception: error } : undefined);
+          // As console prints it: objects scrubbed and bounded like any record, an Error with its stack.
+          const shaped = args.map((a) => (typeof a === 'object' && a !== null && !(a instanceof Error) ? clean({ a }, { redact: c.redact, depth: MAX_DEPTH + 1 })['a'] : a));
+          c.log_(level, formatWithOptions(FORMAT, ...shaped), error ? { exception: error } : undefined);
           busy = false;
         }
         original.apply(console, args);
