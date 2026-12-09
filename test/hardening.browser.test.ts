@@ -226,6 +226,40 @@ it('replay never records hidden or file input values, nor what a mask covers', a
   document.body.innerHTML = '';
 });
 
+it('replay masks the words in attributes where it masks text, and links keep only their origin', async () => {
+  document.body.innerHTML =
+    '<nav aria-label="SECRET1" title="SECRET2" data-owner="SECRET3"><a href="/acme/SECRET4?q=SECRET5">x</a><img alt="SECRET6" src="https://cdn.test/SECRET7.png"></nav>' +
+    '<form action="/SECRET8"><input placeholder="SECRET9"></form>' +
+    '<section class="tsl-unmask"><button title="Pricing" aria-label="Start free" data-plan="team"><a href="/pricing">Pricing</a></button></section>';
+  const bodies: Uint8Array[] = [];
+  const ingest = new Ingest();
+  const transport = async (url: string, init: RequestInit) => {
+    if (url.includes('/v1/replay')) bodies.push(new Uint8Array(await (init.body as Blob).arrayBuffer()));
+    return ingest.transport(url, init);
+  };
+  start({ transport, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0, maskAllText: true })] });
+  await tick(50);
+  document.querySelector('nav')!.setAttribute('aria-label', 'SECRET10');
+  document.body.insertAdjacentHTML('beforeend', '<p title="SECRET11"><a href="https://other.test/SECRET12">y</a></p>');
+  await tick(50);
+  await sdk.flush();
+  const text = (
+    await Promise.all(
+      bodies.map(async (b) => {
+        const nl = b.indexOf(10);
+        return new Response(new Blob([b.subarray(nl + 1)]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+      }),
+    )
+  ).join('\n');
+  expect(text).toContain('"type":2');
+  expect(text).not.toMatch(/SECRET/);
+  expect(text).toContain(`"href":"${location.origin}/*"`);
+  expect(text).toContain('"href":"https://other.test/*"');
+  expect(text).toContain('"aria-label":"*******"');
+  for (const clear of ['"title":"Pricing"', '"aria-label":"Start free"', '"data-plan":"team"', `"href":"${location.origin}/pricing"`]) expect(text).toContain(clear);
+  document.body.innerHTML = '';
+});
+
 it('replay does not start when a selector is not valid CSS, and says so', async () => {
   const warned: string[] = [];
   start({ logger: { warn: (m: string) => warned.push(m) }, integrations: [replay({ sampleRate: 1, blockSelector: '#ok, ][' })] });
