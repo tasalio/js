@@ -88,6 +88,15 @@ describe('withTasalio', () => {
     app('16.5.0', CLI);
     expect(withTasalio<Config>({ productionBrowserSourceMaps: false }).productionBrowserSourceMaps).toBe(false);
   });
+
+  it.each([
+    ['a function', (phase: string) => ({ basePath: `/${phase}` })],
+    ['an async function', async (phase: string) => ({ basePath: `/${phase}` })],
+  ])('wraps what %s config returns', async (_, fn) => {
+    app('16.5.0', CLI);
+    const config = await (withTasalio(fn, { tunnelRoute: '/t' }) as (phase: string) => Promise<Config>)('build');
+    expect(config).toMatchObject({ basePath: '/build', productionBrowserSourceMaps: true, env: { TASALIO_TUNNEL_ROUTE: '/t' } });
+  });
 });
 
 describe('onRequestError', () => {

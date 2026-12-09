@@ -46,9 +46,10 @@ function afterCompile(previous: Compile | undefined, { release, strict, deleteSo
   };
 }
 
-/** `export default withTasalio(nextConfig)` in next.config. */
-export function withTasalio<T extends NextConfig>(config: T = {} as T, options: TasalioNextOptions = {}): T {
-  const out: NextConfig = { ...config };
+/** `export default withTasalio(nextConfig)` in next.config, where `nextConfig` is the object or a function that returns it. */
+export function withTasalio<T>(config: T = {} as T, options: TasalioNextOptions = {}): T {
+  if (typeof config === 'function') return (async (...args: unknown[]) => withTasalio(await config(...args), options)) as T;
+  const out = { ...config } as NextConfig;
   const app = appRequire(globalThis.process.cwd());
   const off = options.sourceMaps === false || /^(1|true|yes|on)$/i.test((process.env['TASALIO_DISABLE'] ?? '').trim());
   // Next has the hook the upload runs from since 15.4. Browser maps left in `.next/static` are served to anyone,
