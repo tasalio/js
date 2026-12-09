@@ -1,6 +1,7 @@
 {
   "name": "@tasalio/tanstack-start",
   "version": "0.1.0",
+  "private": true,
   "description": "Tasalio for TanStack Start: errors from routes, loaders and server functions, page views by route.",
   "keywords": ["tasalio", "tanstack-start", "tanstack-router", "error-tracking", "analytics"],
   "homepage": "https://tasalio.com/docs/install/tanstack-start",
