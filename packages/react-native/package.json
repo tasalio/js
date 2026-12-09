@@ -38,7 +38,6 @@
     "expo-router": { "optional": true }
   },
   "devDependencies": {
-    "@tasalio/core": "workspace:*",
     "@types/react": "^19.0.0",
     "expo-router": "^58.0.34",
     "react": "^19.3.1",

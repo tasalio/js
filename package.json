@@ -19,6 +19,7 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
     "@changesets/cli": "^3.1.0",
+    "@tasalio/core": "workspace:*",
     "@types/node": "^24.0.0",
     "@vitest/browser-playwright": "5.1.2",
     "acorn": "8.19.0",
