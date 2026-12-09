@@ -1,20 +1,22 @@
 // The SDK in an Expo Router app under jest-expo: React Native's own error guard, a simulated Hermes
-// rejection tracker, AppState from React Native's jest mocks, AsyncStorage's jest mock, and real fetch
-// to the mock ingest and to an API on @tasalio/node.
+// rejection tracker, AppState from React Native's jest mocks, AsyncStorage's jest mock (passed in: jest
+// cannot run the dynamic import the SDK finds it with), and real fetch to the mock ingest and to an API
+// on @tasalio/node.
 require('@react-native/js-polyfills/error-guard');
 global.ErrorUtils.setGlobalHandler(() => {});
 let tracker;
 Object.defineProperty(globalThis, 'fetch', { value: globalThis.nodeFetch, writable: true, configurable: true });
-globalThis.HermesInternal = { enablePromiseRejectionTracker: (o) => (tracker = o) };
+globalThis.HermesInternal = { hasPromise: () => true, enablePromiseRejectionTracker: (o) => (tracker = o) };
 jest.mock('@react-native-async-storage/async-storage', () => require('@react-native-async-storage/async-storage/jest'));
 
 import { act, fireEvent, renderRouter, screen } from 'expo-router/testing-library';
 import { router, Slot } from 'expo-router';
 import { AppState, Pressable, Text } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { flush, getClient, init, track } from '@tasalio/react-native';
 import { useTasalioScreens } from '@tasalio/react-native/expo-router';
 
-init({ key: 'tsl_pk_e2e', host: process.env.INGEST, tracePropagationTargets: ['127.0.0.1'], flushIntervalMs: 200 });
+init({ key: 'tsl_pk_e2e', host: process.env.INGEST, storage: AsyncStorage, tracePropagationTargets: ['127.0.0.1'], flushIntervalMs: 200 });
 
 function Layout() {
   useTasalioScreens();
