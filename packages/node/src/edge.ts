@@ -2,7 +2,7 @@ import type { Scope } from '@tasalio/core/scope';
 import { isObj } from '@tasalio/core/util';
 import { api, flushIfServerless as flushAfter, ServerClient, withEnv, wrapper, type Als, type ServerOptions } from './server';
 
-export type { ServerOptions as EdgeOptions, ServerOptions as NodeOptions, SpanOptions, LogLevel } from './server';
+export type { ServerOptions as EdgeOptions, ServerOptions as NodeOptions, SpanOptions, LogLevel, Handler, Wrap } from './server';
 export { ServerClient };
 export { VERSION } from './version';
 
