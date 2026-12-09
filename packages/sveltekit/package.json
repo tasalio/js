@@ -38,5 +38,5 @@
   "devDependencies": {
     "@sveltejs/kit": "^3.4.1"
   },
-  "publishConfig": { "access": "public", "provenance": true }
+  "publishConfig": { "access": "public" }
 }

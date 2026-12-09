@@ -44,5 +44,5 @@
   "devDependencies": {
     "vue": "^3.5.0"
   },
-  "publishConfig": { "access": "public", "provenance": true }
+  "publishConfig": { "access": "public" }
 }
