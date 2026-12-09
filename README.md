@@ -53,7 +53,7 @@ Tasalio is error tracking, session replay, logs, traces, product and web analyti
 | [`@tasalio/astro`](packages/astro) | Astro: static pages, on-demand routes and islands |
 | [`@tasalio/react-native`](packages/react-native) | React Native and Expo, including Expo Go. `/expo-router` |
 
-Every package follows the [Tasalio SDK spec](spec/SPEC.md) and shares one version.
+Every package follows the [Tasalio SDK spec](https://github.com/tasalio/spec/blob/main/SPEC.md) and shares one version.
 
 ## Development
 
