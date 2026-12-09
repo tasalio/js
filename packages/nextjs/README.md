@@ -70,18 +70,18 @@ Next's own spans then go to Tasalio with the visitor's user, device and session,
 
 ## Source maps and debug ids
 
-With `@tasalio/cli` installed and `TASALIO_CLI_KEY` set in the build, `withTasalio()` turns on browser source maps and, after the build (Turbopack or webpack), stamps a debug id into every client and server chunk, uploads the maps, and deletes the client maps so they are not served. A failed upload warns and keeps the maps; the build finishes either way.
+With `@tasalio/cli` installed, `withTasalio()` turns on browser source maps and, after the build (Turbopack or webpack), stamps a debug id into every client and server chunk, uploads the maps with `TASALIO_CLI_KEY`, and deletes the client maps so they are not served. Without the CLI no browser maps are made. With no key the maps are deleted and not uploaded; a failed upload warns and keeps the maps. The build finishes either way.
 
 | Option | Default | |
 |---|---|---|
 | `tunnelRoute` | none | Serve ingest from your own domain under this path, past ad blockers. Set the browser's `host` to it |
 | `host` | `https://in.tasalio.com` | Ingest address the tunnel forwards to |
-| `sourceMaps` | `true` | `false` turns off maps, debug ids and the upload |
+| `sourceMaps` | `true` | `false` turns off maps, debug ids and the upload (`TASALIO_DISABLE`) |
 | `release` | detected | The release the maps are filed under |
 | `strict` | `false` | Fail the build when stamping or uploading fails (`TASALIO_STRICT`) |
 | `deleteSourcemapsAfterUpload` | `true` | Delete client maps once uploaded |
 
-This runs from `compiler.runAfterProductionCompile`, which Next has from 15.4. On older versions, add `@tasalio/cli/webpack` to the webpack config instead.
+This runs from `compiler.runAfterProductionCompile`, which Next has from 15.4. On older versions `withTasalio()` makes no maps; add `@tasalio/cli/webpack` to the webpack config instead.
 
 `onRequestError` keeps the request's own scope (the user and tags set during it) and, on Vercel and other serverless hosts, sends through `waitUntil`. Requests for `/_next/static`, Next's dev endpoints and the tunnel route get no span.
 

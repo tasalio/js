@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const node = vi.hoisted(() => {
@@ -23,45 +23,70 @@ import { onRouterTransitionStart, reportPagesError } from '../src/client';
 
 afterEach(() => {
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
-function app(cli?: string): string {
+type Config = { productionBrowserSourceMaps?: boolean; basePath?: string; env?: Record<string, string>; compiler?: { runAfterProductionCompile?(metadata: { distDir: string; projectDir: string }): Promise<void> } };
+
+/** An app directory with this Next installed, and `@tasalio/cli` when its `next` entry is given; builds run from it. */
+function app(next: string, cli?: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'tsl-next-'));
-  writeFileSync(join(dir, 'package.json'), '{"name":"app"}');
+  const add = (path: string, text: string) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  };
+  add('package.json', '{"name":"app"}');
+  add('node_modules/next/package.json', JSON.stringify({ name: 'next', version: next }));
   if (cli) {
-    const pkg = join(dir, 'node_modules/@tasalio/cli');
-    mkdirSync(pkg, { recursive: true });
-    writeFileSync(join(pkg, 'package.json'), '{"name":"@tasalio/cli","exports":{"./next":"./next.cjs"}}');
-    writeFileSync(join(pkg, 'next.cjs'), cli);
+    add('node_modules/@tasalio/cli/package.json', '{"name":"@tasalio/cli","exports":{"./next":"./next.cjs"}}');
+    add('node_modules/@tasalio/cli/next.cjs', cli);
   }
+  vi.spyOn(process, 'cwd').mockReturnValue(dir);
   return dir;
 }
+const CLI = 'exports.tasalioNext = (o) => async (m) => { __order.push("cli:" + JSON.stringify(o) + m.distDir) }';
 
 describe('withTasalio', () => {
   it('runs the app hook, then the CLI with the options it takes', async () => {
     const order: string[] = [];
     (globalThis as Record<string, unknown>)['__order'] = order;
-    const dir = app('exports.tasalioNext = (o) => async (m) => { __order.push("cli:" + JSON.stringify(o) + m.distDir) }');
-    const config = withTasalio({ compiler: { runAfterProductionCompile: async () => void order.push('app') } }, { release: 'r1', strict: true, host: 'h' });
-    expect(config['productionBrowserSourceMaps']).toBe(true);
+    const dir = app('16.5.0', CLI);
+    const config = withTasalio<Config>({ compiler: { runAfterProductionCompile: async () => void order.push('app') } }, { release: 'r1', strict: true, host: 'h' });
+    expect(config.productionBrowserSourceMaps).toBe(true);
     await config.compiler!.runAfterProductionCompile!({ distDir: '.next', projectDir: dir });
     expect(order).toEqual(['app', 'cli:{"release":"r1","strict":true}.next']);
   });
 
-  it('warns and lets the build finish without the CLI; strict fails it', async () => {
+  it('makes no browser maps without the CLI to delete them: it warns and the build finishes, strict fails it', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const dir = app();
-    await withTasalio({}).compiler!.runAfterProductionCompile!({ distDir: '.next', projectDir: dir });
+    const dir = app('15.4.0');
+    const config = withTasalio<Config>({});
+    expect(config.productionBrowserSourceMaps).toBeUndefined();
+    await config.compiler!.runAfterProductionCompile!({ distDir: '.next', projectDir: dir });
     expect(warn).toHaveBeenCalledOnce();
-    await expect(withTasalio({}, { strict: true }).compiler!.runAfterProductionCompile!({ distDir: '.next', projectDir: dir })).rejects.toThrow('@tasalio/cli');
+    await expect(withTasalio<Config>({}, { strict: true }).compiler!.runAfterProductionCompile!({ distDir: '.next', projectDir: dir })).rejects.toThrow('@tasalio/cli');
   });
 
-  it('leaves maps and the hook off with sourceMaps: false', () => {
-    const config = withTasalio({}, { sourceMaps: false });
-    expect(config['productionBrowserSourceMaps']).toBeUndefined();
+  it.each(['15.3.9', '14.2.35'])('makes no browser maps on Next %s, which has no hook to upload and delete them from', (next) => {
+    app(next, CLI);
+    const config = withTasalio<Config>({});
+    expect(config.productionBrowserSourceMaps).toBeUndefined();
     expect(config.compiler).toBeUndefined();
+  });
+
+  it.each([{ sourceMaps: false }, { env: 'TASALIO_DISABLE' }])('leaves maps and the hook off with %o', ({ sourceMaps, env }) => {
+    app('16.5.0', CLI);
+    if (env) vi.stubEnv(env, '1');
+    const config = withTasalio<Config>({}, { sourceMaps });
+    expect(config.productionBrowserSourceMaps).toBeUndefined();
+    expect(config.compiler).toBeUndefined();
+  });
+
+  it('keeps the maps setting the app made itself', () => {
+    app('16.5.0', CLI);
+    expect(withTasalio<Config>({ productionBrowserSourceMaps: false }).productionBrowserSourceMaps).toBe(false);
   });
 });
 
@@ -107,9 +132,9 @@ describe('register', () => {
   });
 
   it('sends no span for the tunnel route withTasalio set up', async () => {
-    const config = withTasalio({}, { tunnelRoute: '/t/', sourceMaps: false });
+    const config = withTasalio<Config>({}, { tunnelRoute: '/t/', sourceMaps: false });
     vi.stubEnv('NEXT_RUNTIME', 'nodejs');
-    vi.stubEnv('TASALIO_TUNNEL_ROUTE', (config['env'] as Record<string, string>)['TASALIO_TUNNEL_ROUTE']);
+    vi.stubEnv('TASALIO_TUNNEL_ROUTE', config.env!['TASALIO_TUNNEL_ROUTE']!);
     await register();
     expect([node.client.ignorePath!('/t/v1/batch'), node.client.ignorePath!('/top')]).toEqual([true, false]);
   });
