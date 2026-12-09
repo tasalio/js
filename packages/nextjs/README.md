@@ -31,7 +31,7 @@ export default function Error({ error }: { error: Error & { digest?: string } })
 }
 ```
 
-`onRouterTransitionStart` (Next 15.3+) makes each navigation one page view, sent once the new page is in the address bar. Without it, page views follow the browser's history.
+`withTasalio` takes the config object or a function that returns it. `onRouterTransitionStart` (Next 15.3+) makes each navigation one page view, sent once the new page is in the address bar. Without it, page views follow the browser's history.
 
 ## Pages Router
 
