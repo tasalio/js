@@ -34,7 +34,7 @@
     "@tasalio/node": "workspace:*"
   },
   "peerDependencies": {
-    "@tanstack/react-start": ">=1.120",
+    "@tanstack/react-start": ">=1.132",
     "react": ">=18"
   },
   "devDependencies": {

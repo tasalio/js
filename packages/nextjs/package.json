@@ -39,7 +39,7 @@
   },
   "peerDependencies": {
     "@vercel/otel": ">=1",
-    "next": ">=14",
+    "next": ">=15.3",
     "react": ">=18"
   },
   "peerDependenciesMeta": {

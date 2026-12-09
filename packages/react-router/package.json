@@ -1,7 +1,7 @@
 {
   "name": "@tasalio/react-router",
   "version": "0.0.0",
-  "description": "Tasalio for React Router 7+ framework mode (and Remix apps on it): errors from loaders, actions and rendering, page views by route.",
+  "description": "Tasalio for React Router 7.15+ framework mode (and Remix apps on it): errors from loaders, actions and rendering, page views by route.",
   "keywords": ["tasalio", "react-router", "remix", "error-tracking", "analytics"],
   "homepage": "https://tasalio.com/docs/install/react-router",
   "repository": { "type": "git", "url": "git+https://github.com/tasalio/js.git", "directory": "packages/react-router" },
@@ -35,7 +35,7 @@
   },
   "peerDependencies": {
     "react": ">=18",
-    "react-router": ">=7.9"
+    "react-router": ">=7.15"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",

@@ -1,6 +1,6 @@
 # @tasalio/nextjs
 
-Tasalio for Next.js 14+, App and Pages Router. MIT.
+Tasalio for Next.js 15.3+, App and Pages Router. MIT.
 
 ```sh
 npm i @tasalio/nextjs @tasalio/node
@@ -31,7 +31,7 @@ export default function Error({ error }: { error: Error & { digest?: string } })
 }
 ```
 
-`withTasalio` takes the config object or a function that returns it. `onRouterTransitionStart` (Next 15.3+) makes each navigation one page view, sent once the new page is in the address bar. Without it, page views follow the browser's history.
+`withTasalio` takes the config object or a function that returns it. `onRouterTransitionStart` makes each navigation one page view, sent once the new page is in the address bar. Without it, page views follow the browser's history.
 
 ## Pages Router
 
@@ -81,8 +81,8 @@ With `@tasalio/cli` installed, `withTasalio()` turns on browser source maps and,
 | `strict` | `false` | Fail the build when stamping or uploading fails (`TASALIO_STRICT`) |
 | `deleteSourcemapsAfterUpload` | `true` | Delete client maps once uploaded |
 
-This runs from `compiler.runAfterProductionCompile`, which Next has from 15.4. On older versions `withTasalio()` makes no maps; add `@tasalio/cli/webpack` to the webpack config instead.
+This runs from `compiler.runAfterProductionCompile`, which Next has from 15.4. On 15.3 `withTasalio()` makes no maps; add `@tasalio/cli/webpack` to the webpack config instead.
 
 `onRequestError` keeps the request's own scope (the user and tags set during it) and, on Vercel and other serverless hosts, sends through `waitUntil`. Requests for `/_next/static`, Next's dev endpoints and the tunnel route get no span.
 
-Supported: Next.js 15 and 16, App and Pages Router, Node `^22.22.0 || >=24.13.0`. Before 1.0 a minor release may change the API; see the changelog.
+Supported: Next.js 15.3 and later, App and Pages Router, Node `^22.22.0 || >=24.13.0`. Before 1.0 a minor release may change the API; see the changelog.

@@ -45,9 +45,9 @@ Tasalio is error tracking, session replay, logs, traces, product and web analyti
 | --- | --- |
 | [`@tasalio/browser`](packages/browser) | Browsers: errors, product and web analytics, replay, web vitals. `/react`, `/vue`, `/angular`, `/replay`, `/web-vitals`, and a script tag |
 | [`@tasalio/node`](packages/node) | Node, Bun, Deno and edge runtimes: errors, events, logs, traces, heartbeats. `/express`, `/fastify`, `/hono`, `/nest`, `/edge`, `/otel` |
-| [`@tasalio/nextjs`](packages/nextjs) | Next.js 14+, App and Pages Router |
-| [`@tasalio/tanstack-start`](packages/tanstack-start) | TanStack Start |
-| [`@tasalio/react-router`](packages/react-router) | React Router 7 framework mode, and Remix |
+| [`@tasalio/nextjs`](packages/nextjs) | Next.js 15.3+, App and Pages Router |
+| [`@tasalio/tanstack-start`](packages/tanstack-start) | TanStack Start 1.132+ |
+| [`@tasalio/react-router`](packages/react-router) | React Router 7.15+ in framework mode, and Remix |
 | [`@tasalio/nuxt`](packages/nuxt) | Nuxt 3 and 4, and plain Nitro apps (`/server`) |
 | [`@tasalio/sveltekit`](packages/sveltekit) | SvelteKit |
 | [`@tasalio/astro`](packages/astro) | Astro: static pages, on-demand routes and islands |

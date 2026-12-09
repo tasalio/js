@@ -1,6 +1,6 @@
 # @tasalio/tanstack-start
 
-Tasalio for TanStack Start. MIT.
+Tasalio for TanStack Start 1.132+. MIT.
 
 ```sh
 npm i @tasalio/tanstack-start
@@ -29,4 +29,4 @@ useEffect(() => tanstackRouter(router), [router]);
 
 Errors from routes, loaders, server routes and server functions are reported (not redirects or not-found), joined to the page's trace and visitor. `withTasalio` gives each request its scope and span where no Node server does (Workers, Vercel and Netlify functions, Bun), and sends what was queued through the platform's `waitUntil` before the function freezes; on a long-running Node server it leaves sending to the background.
 
-Supported: TanStack Start 1.120 and later, Node `^22.22.0 || >=24.13.0`. Before 1.0 a minor release may change the API; see the changelog.
+Supported: TanStack Start 1.132 and later, Node `^22.22.0 || >=24.13.0`. Before 1.0 a minor release may change the API; see the changelog.
