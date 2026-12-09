@@ -16,7 +16,7 @@ import type { Scope } from '@tasalio/core/scope';
 import { now, str, within } from '@tasalio/core/util';
 import { api, drain, flushIfServerless as flushAfter, ServerClient, waitUntil, wrapper, type ServerOptions } from './server';
 
-export type { ServerOptions as NodeOptions, SpanOptions, LogLevel } from './server';
+export type { ServerOptions as NodeOptions, SpanOptions, LogLevel, Handler, Wrap } from './server';
 export type { Breadcrumb, CommonOptions, Integration, Pattern, TasalioEvents } from '@tasalio/core/options';
 export type { Log } from '@tasalio/core/log';
 export type { Props } from '@tasalio/core/util';

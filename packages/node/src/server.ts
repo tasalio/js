@@ -420,11 +420,11 @@ export function api(get: () => ServerClient | undefined) {
       return c ? c.withScope((s) => fn(handle(c, s)), c.fresh()) : fn(handle(c));
     },
     /** Applies an incoming request's trace, device and session to the current scope. */
-    scopeFromRequest: (req: { headers?: Record<string, string | string[] | undefined> | Headers }) =>
+    scopeFromRequest: (req: { headers?: Record<string, string | string[] | undefined> | Headers }): void =>
       call((c) => {
         const h = req?.headers;
         const get = (n: string) => (h instanceof Headers ? h.get(n) : isObj(h) ? (h[n] ?? h[n.toLowerCase()]) : undefined);
-        return c.adopt(c.scope(), get);
+        c.adopt(c.scope(), get);
       }, undefined),
     startSpan: <T>(name: string, fn: () => T, options?: SpanOptions): T => {
       if (!callable(fn, 'startSpan')) return undefined as T;

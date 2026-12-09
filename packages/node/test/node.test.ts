@@ -170,6 +170,16 @@ describe('incoming node:http scope', () => {
   });
 });
 
+describe('scopeFromRequest', () => {
+  it('takes the device from the request and hands back nothing of the scope', () => {
+    const c = start();
+    sdk.enterScope(() => {
+      expect(sdk.scopeFromRequest({ headers: { baggage: 'tasalio.device_id=d-1' } })).toBeUndefined();
+      expect(c.scope().device).toBe('d-1');
+    });
+  });
+});
+
 describe('outgoing fetch', () => {
   it('a fetch taken before init still sends a CLIENT span and the trace', async () => {
     const early = globalThis.fetch;
