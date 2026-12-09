@@ -23,6 +23,7 @@ import { init } from '@tasalio/tanstack-start/client';
 init({ key: import.meta.env.VITE_TASALIO_KEY });
 
 // src/routes/__root.tsx: route templates as $route
+import { tanstackRouter } from '@tasalio/tanstack-start/client';
 const router = useRouter();
 useEffect(() => tanstackRouter(router), [router]);
 ```
