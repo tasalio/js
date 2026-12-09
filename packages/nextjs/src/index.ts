@@ -8,7 +8,7 @@ export interface TasalioNextOptions {
   tunnelRoute?: string;
   /** Ingest address the tunnel forwards to. Default `https://in.tasalio.com`. */
   host?: string;
-  /** Browser source maps and debug ids in client and server chunks, uploaded by `@tasalio/cli` after the build. Default `true`. */
+  /** Browser source maps and debug ids in client and server chunks, uploaded and then deleted by `@tasalio/cli` after the build. Default `true`; without the CLI installed no maps are made. */
   sourceMaps?: boolean;
   /** The release the maps are filed under. Detected from the platform when unset. */
   release?: string;
@@ -18,14 +18,27 @@ export interface TasalioNextOptions {
   deleteSourcemapsAfterUpload?: boolean;
 }
 
+const appRequire = (dir: string) => globalThis.process.getBuiltinModule('module').createRequire(`${dir}/package.json`);
+const attempt = (run: () => unknown): boolean => {
+  try {
+    return !!run();
+  } catch {
+    return false;
+  }
+};
+const hasCompileHook = (next: string): boolean => {
+  const [major = 0, minor = 0] = next.split('.').map(Number);
+  return major > 15 || (major === 15 && minor >= 4);
+};
+
 function afterCompile(previous: Compile | undefined, { release, strict, deleteSourcemapsAfterUpload }: TasalioNextOptions): Compile {
   return async (metadata) => {
     await previous?.(metadata);
     let cli: { tasalioNext(options: object): Compile };
     try {
-      cli = globalThis.process.getBuiltinModule('module').createRequire(`${metadata.projectDir}/package.json`)('@tasalio/cli/next');
+      cli = appRequire(metadata.projectDir)('@tasalio/cli/next');
     } catch {
-      const message = '[tasalio] @tasalio/cli could not be loaded from this app, so no debug ids were stamped and no source maps uploaded. Install it with `npm i -D @tasalio/cli`';
+      const message = '[tasalio] @tasalio/cli could not be loaded from this app, so withTasalio() turned no browser source maps on, and no debug ids were stamped or maps uploaded. Install it with `npm i -D @tasalio/cli`';
       if (strict) throw new Error(message);
       return console.warn(message);
     }
@@ -36,15 +49,19 @@ function afterCompile(previous: Compile | undefined, { release, strict, deleteSo
 /** `export default withTasalio(nextConfig)` in next.config. */
 export function withTasalio<T extends NextConfig>(config: T = {} as T, options: TasalioNextOptions = {}): T {
   const out: NextConfig = { ...config };
-  if (options.sourceMaps !== false) {
-    if (out['productionBrowserSourceMaps'] === undefined) out['productionBrowserSourceMaps'] = true;
-    out.compiler = { ...config.compiler, runAfterProductionCompile: afterCompile(config.compiler?.runAfterProductionCompile, options) };
+  const app = appRequire(globalThis.process.cwd());
+  const off = options.sourceMaps === false || /^(1|true|yes|on)$/i.test((process.env['TASALIO_DISABLE'] ?? '').trim());
+  // Next has the hook the upload runs from since 15.4. Browser maps left in `.next/static` are served to anyone,
+  // so they are made only when @tasalio/cli is there to delete them.
+  if (!off && attempt(() => hasCompileHook(app('next/package.json').version))) {
+    if (out['productionBrowserSourceMaps'] === undefined && attempt(() => app.resolve('@tasalio/cli/next'))) out['productionBrowserSourceMaps'] = true;
+    out.compiler = { ...out.compiler, runAfterProductionCompile: afterCompile(out.compiler?.runAfterProductionCompile, options) };
   }
   const tunnel = options.tunnelRoute?.replace(/\/+$/, '');
   if (tunnel) {
     const host = (options.host ?? process.env['TASALIO_HOST'] ?? 'https://in.tasalio.com').replace(/\/+$/, '');
-    out['env'] = { ...(config['env'] as object | undefined), TASALIO_TUNNEL_ROUTE: tunnel };
-    const previous = config.rewrites;
+    out['env'] = { ...(out['env'] as object | undefined), TASALIO_TUNNEL_ROUTE: tunnel };
+    const previous = out.rewrites;
     out.rewrites = async () => {
       const ours = { source: `${tunnel}/:path*`, destination: `${host}/:path*` };
       const theirs = previous ? await previous() : [];
