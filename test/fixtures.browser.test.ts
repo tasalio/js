@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as sdk from '../packages/browser/src/index';
 import { replay } from '../packages/browser/src/replay';
+// Loaded up front: replay imports it on demand over the network, which fake time would otherwise outrun.
+import '../packages/browser/src/recorder';
 import spec from '../tasalio-spec.json';
 import { check, Ingest, options, run, scenarios, type Call, type Props } from './runner';
 
