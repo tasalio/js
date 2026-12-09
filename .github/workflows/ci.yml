@@ -4,16 +4,16 @@ on:
     branches: [main]
   pull_request:
 
-env:
-  HAS_SPEC_TOKEN: ${{ secrets.SPEC_TOKEN != '' }}
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -38,9 +38,9 @@ jobs:
           - { os: ubuntu-latest, node: 26 }
           - { os: windows-latest, node: 24 }
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: pnpm
@@ -52,9 +52,9 @@ jobs:
     # withTasalio on Bun and Deno, in their own images.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -63,31 +63,32 @@ jobs:
       - run: pnpm runtimes
 
   spec:
-    # tasalio/spec is private: the copy check and the e2e apps (against its mock ingest) need a SPEC_TOKEN secret.
+    # The vendored copy of tasalio/spec is current.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - if: env.HAS_SPEC_TOKEN != 'true'
-        run: echo "::warning::SPEC_TOKEN is not set, so the spec copy check and the e2e apps were skipped"
-      - if: env.HAS_SPEC_TOKEN == 'true'
-        uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: tasalio/spec
           path: tasalio-spec
-          token: ${{ secrets.SPEC_TOKEN }}
-      - if: env.HAS_SPEC_TOKEN == 'true'
-        run: tasalio-spec/bin/sync --check .
-      - if: env.HAS_SPEC_TOKEN == 'true'
-        uses: pnpm/action-setup@v4
-      - if: env.HAS_SPEC_TOKEN == 'true'
-        uses: actions/setup-node@v5
+      - run: tasalio-spec/bin/sync --check .
+
+  e2e:
+    # The apps under e2e/apps, built and run against the spec's mock ingest.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tasalio/spec
+          path: tasalio-spec
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
-      - if: env.HAS_SPEC_TOKEN == 'true'
-        run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium && pnpm build
-      - if: env.HAS_SPEC_TOKEN == 'true'
-        run: pnpm e2e
+      - run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium && pnpm build
+      - run: pnpm e2e
         env:
           TASALIO_SPEC: ${{ github.workspace }}/tasalio-spec
 
