@@ -108,7 +108,7 @@ export async function onRequestError(error: unknown, request: RequestInfo, conte
   // Inside the request's own scope the user and tags it set stay on the error; elsewhere it starts from the request.
   const own = c.als?.getStore();
   c.withScope((scope) => {
-    if (!own) c.adopt(scope, (n) => request.headers[n], { method: request.method, url: request.path.split('?')[0] });
+    if (!own) c.adopt(scope, (n) => request.headers[n], { method: request.method, url: request.path });
     scope.route = context.routePath;
     s.captureException(error, { handled: false, mechanism: 'framework', tags: { 'next.router': context.routerKind, 'next.route_type': context.routeType } });
   }, own ? undefined : c.fresh());

@@ -30,7 +30,7 @@ describe('outgoing node:http', () => {
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const { port } = server.address() as AddressInfo;
     start();
-    const call = (fn: typeof http.get) => new Promise<void>((r) => fn(`http://127.0.0.1:${port}/x?q=1`, (res) => res.resume().on('end', r)));
+    const call = (fn: typeof http.get) => new Promise<void>((r) => fn(`http://127.0.0.1:${port}/x/48213?q=1`, (res) => res.resume().on('end', r)));
     await sdk.enterScope(async () => {
       await call(http.get);
       await call(((url: string, cb: (res: http.IncomingMessage) => void) => namedRequest(url, cb).end()) as typeof http.get);
@@ -41,7 +41,7 @@ describe('outgoing node:http', () => {
     const client = spans().filter((s) => s['kind'] === 3);
     expect(client).toHaveLength(2);
     expect(client[0]!['name']).toBe('GET');
-    expect(attr(client[0]!, 'url.full')).toEqual({ stringValue: `http://127.0.0.1:${port}/x` });
+    expect(attr(client[0]!, 'url.full')).toEqual({ stringValue: `http://127.0.0.1:${port}/x/*` });
     expect(attr(client[0]!, 'http.response.status_code')).toEqual({ intValue: '200' });
   });
 });
@@ -73,9 +73,29 @@ describe('incoming node:http', () => {
     server.close();
     await sdk.flush();
     const event = (sent.find((s) => s.path === '/v1/batch')!.body['batch'] as { context: Record<string, unknown> }[])[0]!;
-    const error = (sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { context: Record<string, unknown> }[])[0]!;
+    const error = (sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { context: Record<string, unknown>; request: unknown }[])[0]!;
     expect([event.context['$route'], error.context['$route']]).toEqual(['/api/users/:id', '/api/users/:id']);
-    expect(spans().find((s) => s['kind'] === 2)!['name']).toBe('GET /api/users/:id');
+    expect(error.request).toEqual({ method: 'GET', url: '/api/users/:id' });
+    const span = spans().find((s) => s['kind'] === 2)!;
+    expect(span['name']).toBe('GET /api/users/:id');
+    expect(attr(span, 'url.path')).toEqual({ stringValue: '/api/users/:id' });
+  });
+
+  it('with no route, the span and the error carry the path with ids and tokens as *, and no request headers', async () => {
+    start();
+    const server = http.createServer((_req, res) => (sdk.captureException(new Error('no route')), res.end('ok')));
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as AddressInfo;
+    const headers = { 'X-Api-Key': 'k_live_1', 'CF-Connecting-IP': '203.0.113.7', Cookie: 'sessionid=s1' };
+    await new Promise<void>((r) => http.get(`http://127.0.0.1:${port}/reset/tsl_sk_8f3a9c2e1b7d4f60/u/dana%40example.com?token=abc`, { headers }, (res) => res.resume().on('end', r)));
+    server.close();
+    await sdk.flush();
+    const error = (sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { request: unknown }[])[0]!;
+    expect(error.request).toEqual({ method: 'GET', url: '/reset/*/u/*' });
+    const span = spans().find((s) => s['kind'] === 2)!;
+    expect(span['name']).toBe('GET /reset/*/u/*');
+    expect(attr(span, 'url.path')).toEqual({ stringValue: '/reset/*/u/*' });
+    expect(JSON.stringify(sent)).not.toMatch(/k_live_1|203\.0\.113\.7|sessionid|tsl_sk_8f|dana|token=/);
   });
 });
 
@@ -104,6 +124,7 @@ describe('waitUntil', () => {
     await Promise.all(later);
     expect(later).toHaveLength(1);
     expect(sent.map((s) => s.path)).toEqual(expect.arrayContaining(['/v1/errors', '/v1/traces']));
+    expect((sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { request: unknown }[])[0]!.request).toEqual({ method: 'GET', url: '/a' });
   });
 });
 

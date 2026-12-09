@@ -3,6 +3,7 @@ import { remoteConfig } from '@tasalio/core/config';
 import type { Category, Reply, Route } from '@tasalio/core/dispatcher';
 import { capture, captureMessage as coreMessage, installNoise, type Hint } from '@tasalio/core/errors';
 import { gzip, post, type Fetch } from '@tasalio/core/http';
+import { reducePath, reduceUrl } from '@tasalio/core/normalize';
 import type { CommonOptions, Integration } from '@tasalio/core/options';
 import { addBreadcrumb, fork, handle, newScope, newTrace, register, setContext, setTag, setTags, setUser, unregister, type Scope, type ScopeHandle, type Trace } from '@tasalio/core/scope';
 import { baggage, fromHeaders, propagates, sample, traceparent } from '@tasalio/core/trace';
@@ -297,7 +298,6 @@ export class ServerClient extends Core {
    * reports the status once the response is done; a 5xx marks the span as an error.
    */
   request<T>(req: { method: string; url: string; headers: (name: string) => unknown }, fn: (finish: (status: number, route?: string) => void) => T): T {
-    const scope = this.adopt(this.fresh(), req.headers, { method: req.method, url: req.url.split(/[?#]/)[0] });
     const path = (() => {
       try {
         return new URL(req.url, 'http://x').pathname;
@@ -305,15 +305,17 @@ export class ServerClient extends Core {
         return '/';
       }
     })();
+    const scope = this.adopt(this.fresh(), req.headers, { method: req.method, url: path });
     const live: Live = { trace: scope.trace, name: '', kind: 2, start: now(), attributes: {} };
     let done = this.guard('ignorePath', () => this.ignorePath?.(path)) === true;
     const finish = (status: number, route?: string) => {
       if (done) return;
       done = true;
       const r = scope.route ?? route;
-      live.name = `${req.method} ${r ?? path}`;
+      const at = r ?? reducePath(path);
+      live.name = `${req.method} ${at}`;
       live.error = status >= 500;
-      live.attributes = { 'http.request.method': req.method, 'url.path': path, 'http.route': r, 'http.response.status_code': status };
+      live.attributes = { 'http.request.method': req.method, 'url.path': at, 'http.route': r, 'http.response.status_code': status };
       this.als ? this.als.run(scope, () => this.endSpan(live)) : this.endSpan(live);
     };
     return this.withScope(() => fn(finish), scope);
@@ -341,7 +343,7 @@ export class ServerClient extends Core {
         if (this.ingest(url)) return;
         span.name = method;
         span.error = status === 0 || status >= 500;
-        span.attributes = { 'http.request.method': method, 'server.address': host, 'url.full': url.split(/[?#]/)[0], 'http.response.status_code': status || undefined };
+        span.attributes = { 'http.request.method': method, 'server.address': host, 'url.full': reduceUrl(url), 'http.response.status_code': status || undefined };
         this.endSpan(span);
       },
     };

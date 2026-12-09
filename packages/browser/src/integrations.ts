@@ -1,5 +1,6 @@
 import { track } from '@tasalio/core/client';
 import { capture, installNoise } from '@tasalio/core/errors';
+import { reducePath, reduceUrl } from '@tasalio/core/normalize';
 import type { Integration } from '@tasalio/core/options';
 import { addBreadcrumb, newTrace } from '@tasalio/core/scope';
 import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
@@ -114,15 +115,16 @@ export const breadcrumbs = (): Integration =>
     const crumb = (b: Props) => addBreadcrumb(c, c.page, b);
     const onClick = (e: MouseEvent) => crumb({ category: 'ui.click', message: selector(e.target as Element) });
     document.addEventListener('click', onClick, true);
-    let from = location.pathname;
+    let from = reducePath(location.pathname);
     const off = [
       onNavigate(() => {
-        crumb({ category: 'navigation', data: { from, to: location.pathname } });
-        from = location.pathname;
+        const to = reducePath(location.pathname);
+        crumb({ category: 'navigation', data: { from, to } });
+        from = to;
       }),
       onRequest((req) => {
         if (req.url.startsWith(c.o.host)) return;
-        const url = req.url.split(/[?#]/)[0];
+        const url = reduceUrl(req.url);
         return { done: (status, ms) => crumb({ category: 'fetch', type: 'http', level: status === 0 || status >= 400 ? 'error' : 'info', data: { method: req.method, url, status_code: status, duration_ms: ms } }) };
       }),
     ];

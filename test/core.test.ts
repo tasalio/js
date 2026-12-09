@@ -6,12 +6,15 @@ import { installNoise, parseStack, type Exception } from '../packages/core/src/e
 import * as L from '../packages/core/src/limits';
 import { newTrace } from '../packages/core/src/scope';
 import { sample } from '../packages/core/src/trace';
+import { reducePath, reduceUrl } from '../packages/core/src/normalize';
 import { parseTraits } from '../packages/core/src/traits';
 import { fnv } from '../packages/core/src/util';
 import blocked from '../spec/contracts/blocked-ids.json';
 import filter from '../spec/contracts/inbound-filter.json';
 import limits from '../spec/contracts/limits.json';
 import traitNames from '../spec/contracts/reserved-traits.json';
+import node from '../packages/node/tasalio-spec.json';
+import privacy from '../spec/fixtures/privacy.json';
 import responses from '../spec/fixtures/responses.json';
 import sampling from '../spec/fixtures/sampling.json';
 import stacks from '../spec/fixtures/stacks.json';
@@ -37,6 +40,12 @@ describe('responses.json', () => {
       if (c['billing'] !== undefined) expect(!!d.billing).toBe(c['billing']);
     });
   }
+});
+
+describe('privacy.json', () => {
+  const reduce: Record<string, (s: string) => string> = { path: reducePath, url: reduceUrl };
+  const skipped: Record<string, string> = node.skipped;
+  for (const c of privacy.cases as Case[]) (skipped[String(c['name'])] ? it.skip : it)(String(c['name']), () => expect(reduce[String(c['kind'])]!(String(c['in']))).toBe(c['out']));
 });
 
 describe('stacks.json', () => {

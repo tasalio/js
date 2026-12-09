@@ -1,6 +1,6 @@
 import type { CallOptions, Core } from './client';
 import { BROWSER_NOISE, DENY_MESSAGES, MAX_EXCEPTIONS, MAX_FRAME_STRING, MAX_FRAMES, MAX_MESSAGE, MAX_STACK_RAW, MAX_TYPE, NON_APP_SCHEMES } from './limits';
-import { tagValue } from './normalize';
+import { reducePath, tagValue } from './normalize';
 import { matches } from './options';
 import { cut, iso, isObj, now, str, uuid, type Props } from './util';
 
@@ -189,7 +189,7 @@ export function capture(c: Core, error: unknown, hint: Hint = {}, message?: stri
         tags,
         context: { ...c.context(scope), ...(scope.route ? { $route: scope.route } : {}), ...scope.ctx, ...c.clean(h.context) },
       };
-      const request = isObj(h.request) ? c.clean(h.request) : scope.request;
+      const request = isObj(h.request) ? c.clean(h.request) : scope.request && { ...scope.request, url: scope.route ?? reducePath(str(scope.request['url'])) };
       if (request) record['request'] = request;
       if (Array.isArray(h.fingerprint)) record['fingerprint'] = h.fingerprint.slice(0, 8).map((p) => cut(str(p), 128));
       c.emit('capture', record);

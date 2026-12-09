@@ -1,5 +1,5 @@
 import { MAX_DEPTH, MAX_PROPS, MAX_STRING, SENSITIVE } from './limits';
-import { cut, isObj, str, type Props } from './util';
+import { attempt, cut, isObj, str, type Props } from './util';
 
 export const FILTERED = '[Filtered]';
 const UNSAFE = ['__proto__', 'constructor', 'prototype'];
@@ -17,6 +17,23 @@ const words = (s: string) => ` ${s.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLower
 export function sensitive(key: string, extra: readonly string[]): boolean {
   const k = words(key);
   return [...SENSITIVE, ...extra].some((s) => s.trim() !== '' && k.includes(words(s)));
+}
+
+/** A path without query and fragment, each id, email or token segment as `*` (spec section 19). */
+export const reducePath = (path: string): string =>
+  path
+    .split(/[?#]/)[0]!
+    .split('/')
+    .map((s) => {
+      const d = attempt(() => decodeURIComponent(s), s);
+      return /^\d+$/.test(d) || d.includes('@') || (d.length >= 16 && /\d|^[\da-f-]+$/i.test(d)) ? '*' : s;
+    })
+    .join('/');
+
+/** A URL without userinfo, query and fragment, its path reduced. */
+export function reduceUrl(url: string): string {
+  const m = /^([a-z][a-z\d+.-]*:\/\/)(?:[^@/?#]*@)?([^/?#]*)(.*)$/is.exec(url);
+  return m ? m[1]! + m[2]! + reducePath(m[3]!) : reducePath(url);
 }
 
 function keysOf(v: object): string[] {

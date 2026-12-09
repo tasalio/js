@@ -129,7 +129,7 @@ describe('onRequestError', () => {
   it('reports a real error with its route, then flushes', async () => {
     await onRequestError(new Error('boom'), req, ctx);
     expect(node.scope.route).toBe('/posts/[id]');
-    expect(node.client.adopt).toHaveBeenCalledWith(node.scope, expect.any(Function), { method: 'GET', url: '/posts/1' });
+    expect(node.client.adopt).toHaveBeenCalledWith(node.scope, expect.any(Function), { method: 'GET', url: '/posts/1?x=1' });
     expect(node.captureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ handled: false, tags: { 'next.router': 'Pages Router', 'next.route_type': 'render' } }));
     expect(node.flushIfServerless).toHaveBeenCalled();
   });
