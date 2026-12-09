@@ -20,6 +20,7 @@ try {
   await page.click('#buy');
   await page.waitForSelector('#status:text("500")');
   assert.equal((await fetch(`http://localhost:${port}/boom`)).status, 500);
+  await page.waitForTimeout(6000);
   await page.close({ runBeforeUnload: true });
 
   const view = await find('/v1/batch', (e) => e.name === '$pageview', 'a $pageview through the tunnel');
@@ -34,6 +35,8 @@ try {
   await find('/v1/errors', (e) => e.exceptions?.[0]?.value === 'server component failed' && e.tags['next.route_type'] === 'render', 'the server component error');
   await find('/v1/traces', (s) => s.traceId === started.trace_id && s.kind === 2, 'the SERVER span on the page trace');
   await find('/v1/logs', (l) => l.body.stringValue === 'charging card' && l.traceId === started.trace_id, 'the log on the page trace');
+  await find('/v1/replay', (r) => r.seq === 0, 'replay segment 0');
+  await find('/v1/batch', (e) => e.name === '$web_vital', 'a web vital');
   console.log('nextjs: client through the tunnel, route handler and server component errors, span and log on the page trace');
 } finally {
   await browser.close();

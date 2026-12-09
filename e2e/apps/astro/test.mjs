@@ -15,7 +15,7 @@ try {
   await page.waitForSelector('#status:text("500")');
   await page.click('#crash');
   await page.goto(`http://127.0.0.1:${port}/about`);
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(6000);
   await page.close({ runBeforeUnload: true });
 
   const view = await find('/v1/batch', (e) => e.name === '$pageview' && e.context.$route === '/users/[id]', 'a $pageview with the route pattern');
@@ -31,6 +31,8 @@ try {
   assert.equal(span.traceId, started.trace_id);
   await find('/v1/traces', (s) => s.name === 'charge card' && s.parentSpanId === span.spanId, 'the child span');
   await find('/v1/logs', (l) => l.body.stringValue === 'charging card' && l.traceId === started.trace_id, 'the log on the page trace');
+  await find('/v1/replay', (r) => r.seq === 0, 'replay segment 0');
+  await find('/v1/batch', (e) => e.name === '$web_vital', 'a web vital');
   console.log('astro: page script on on-demand and prerendered pages, island event and error, endpoint error, span and log on the page trace');
 } finally {
   await browser.close();

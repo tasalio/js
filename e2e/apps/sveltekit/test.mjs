@@ -15,7 +15,7 @@ try {
   await page.click('#user');
   await page.click('#crash');
   await page.click('#broken');
-  await page.waitForTimeout(1000);
+  await page.waitForTimeout(6000);
   await page.close({ runBeforeUnload: true });
 
   const home = await find('/v1/batch', (e) => e.name === '$pageview' && e.context?.$route === '/', 'the $pageview of /');
@@ -36,6 +36,8 @@ try {
   assert.equal(crash.context.$route, '/users/[id]');
   const load = await find('/v1/errors', (e) => e.exceptions[0].value === 'load failed', 'the client load error from handleError');
   assert.equal(load.mechanism.type, 'framework');
+  await find('/v1/replay', (r) => r.seq === 0, 'replay segment 0');
+  await find('/v1/batch', (e) => e.name === '$web_vital', 'a web vital');
   console.log('sveltekit: page views by route id, client event and error, endpoint error, span and log on the page trace');
 } finally {
   await browser.close();

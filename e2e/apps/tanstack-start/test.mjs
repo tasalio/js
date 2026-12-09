@@ -13,6 +13,7 @@ try {
   await page.click('#buy');
   await page.waitForSelector('#status:text("failed")');
   assert.equal((await fetch(`http://localhost:${port}/api/boom`)).status, 500);
+  await page.waitForTimeout(6000);
   await page.close({ runBeforeUnload: true });
 
   const view = await find('/v1/batch', (e) => e.name === '$pageview', 'a $pageview');
@@ -27,6 +28,8 @@ try {
   await find('/v1/logs', (l) => l.body.stringValue === 'charging card' && l.traceId === started.trace_id, 'the log on the page trace');
   const route = await find('/v1/errors', (e) => e.exceptions[0].value === 'server route failed', 'the server route error');
   assert.equal(route.mechanism.type, 'framework');
+  await find('/v1/replay', (r) => r.seq === 0, 'replay segment 0');
+  await find('/v1/batch', (e) => e.name === '$web_vital', 'a web vital');
   console.log('tanstack-start: client events, server function and server route errors, span and log on the page trace');
 } finally {
   await browser.close();

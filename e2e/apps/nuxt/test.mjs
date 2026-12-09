@@ -13,7 +13,7 @@ try {
   await page.click('#buy');
   await page.waitForSelector('#status:text("failed")');
   await page.click('#crash');
-  await page.waitForTimeout(1000);
+  await page.waitForTimeout(6000);
   await page.close({ runBeforeUnload: true });
 
   const view = await find('/v1/batch', (e) => e.name === '$pageview', 'a $pageview');
@@ -32,6 +32,8 @@ try {
   assert.equal(span.status.code, 2);
   await find('/v1/traces', (s) => s.name === 'charge card' && s.parentSpanId === span.spanId, 'the child span');
   await find('/v1/logs', (l) => l.body.stringValue === 'charging card' && l.traceId === started.trace_id, 'the log on the page trace');
+  await find('/v1/replay', (r) => r.seq === 0, 'replay segment 0');
+  await find('/v1/batch', (e) => e.name === '$web_vital', 'a web vital');
   console.log('nuxt: page view by route template, component and server route errors, span and log on the page trace');
 } finally {
   await browser.close();
