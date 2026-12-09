@@ -4,6 +4,8 @@
   "description": "Tasalio for React Router 7+ framework mode (and Remix apps on it): errors from loaders, actions and rendering, page views by route.",
   "keywords": ["tasalio", "react-router", "remix", "error-tracking", "analytics"],
   "homepage": "https://tasalio.com/docs/install/react-router",
+  "repository": { "type": "git", "url": "git+https://github.com/tasalio/js.git", "directory": "packages/react-router" },
+  "bugs": "https://github.com/tasalio/js/issues",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

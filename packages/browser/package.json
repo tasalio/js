@@ -4,6 +4,8 @@
   "description": "Tasalio for the browser: errors, product analytics, web analytics, web vitals and session replay.",
   "keywords": ["tasalio", "analytics", "error-tracking", "session-replay", "web-vitals", "browser"],
   "homepage": "https://tasalio.com/docs/install/browser",
+  "repository": { "type": "git", "url": "git+https://github.com/tasalio/js.git", "directory": "packages/browser" },
+  "bugs": "https://github.com/tasalio/js/issues",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
