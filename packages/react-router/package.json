@@ -1,6 +1,6 @@
 {
   "name": "@tasalio/react-router",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Tasalio for React Router 7.15+ framework mode (and Remix apps on it): errors from loaders, actions and rendering, page views by route.",
   "keywords": ["tasalio", "react-router", "remix", "error-tracking", "analytics"],
   "homepage": "https://tasalio.com/docs/install/react-router",
