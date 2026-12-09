@@ -1,4 +1,4 @@
-// Mirrors spec/contracts/*.json; test/contracts.test.ts keeps them equal.
+// Mirrors spec/contracts/*.json; test/core.test.ts keeps them equal.
 export const MAX_BATCH_ITEMS = 1000;
 export const MAX_ERROR_ITEMS = 50;
 export const MAX_BODY_BYTES = 5_242_880;
