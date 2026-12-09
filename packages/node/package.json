@@ -199,7 +199,6 @@
     "@opentelemetry/sdk-logs": "^3.1.2",
     "@opentelemetry/sdk-node": "^0.302.0",
     "@opentelemetry/sdk-trace": "3.1.2",
-    "@tasalio/core": "workspace:*",
     "hono": "4.13.23"
   },
   "publishConfig": {
