@@ -56,7 +56,20 @@ describe('withTasalio', () => {
     const config = withTasalio<Config>({ compiler: { runAfterProductionCompile: async () => void order.push('app') } }, { release: 'r1', strict: true, host: 'h' });
     expect(config.productionBrowserSourceMaps).toBe(true);
     await config.compiler!.runAfterProductionCompile!({ distDir: '.next', projectDir: dir });
-    expect(order).toEqual(['app', 'cli:{"release":"r1","strict":true}.next']);
+    expect(order).toEqual(['app', 'cli:{"release":"r1","strict":true,"ownMaps":true}.next']);
+  });
+
+  it.each([
+    ['turned them on itself', { productionBrowserSourceMaps: true }, {}, '{"ownMaps":false}'],
+    ['asked to keep them', {}, { deleteSourcemapsAfterUpload: false }, '{"deleteSourcemapsAfterUpload":false,"ownMaps":false}'],
+  ])('does not tell the CLI the maps are its to delete when the app %s', async (_, own, options, told) => {
+    const order: string[] = [];
+    (globalThis as Record<string, unknown>)['__order'] = order;
+    const dir = app('16.5.0', CLI);
+    const config = withTasalio<Config>(own, options);
+    expect(config.productionBrowserSourceMaps).toBe(true);
+    await config.compiler!.runAfterProductionCompile!({ distDir: '.next', projectDir: dir });
+    expect(order).toEqual([`cli:${told}.next`]);
   });
 
   it('makes no browser maps without the CLI to delete them: it warns and the build finishes, strict fails it', async () => {

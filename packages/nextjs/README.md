@@ -70,7 +70,7 @@ Next's own spans then go to Tasalio with the visitor's user, device and session,
 
 ## Source maps and debug ids
 
-With `@tasalio/cli` installed, `withTasalio()` turns on browser source maps and, after the build (Turbopack or webpack), stamps a debug id into every client and server chunk, uploads the maps with `TASALIO_CLI_KEY`, and deletes the client maps so they are not served. Without the CLI no browser maps are made. With no key the maps are deleted and not uploaded; a failed upload warns and keeps the maps. The build finishes either way.
+With `@tasalio/cli` installed, `withTasalio()` turns on browser source maps and, after the build (Turbopack or webpack), stamps a debug id into every client and server chunk, uploads the maps with `TASALIO_CLI_KEY`, and deletes the client maps so they are not served. Without the CLI no browser maps are made. The maps it turned on are made for the upload and nothing else: every one is deleted once the upload was tried, whether they were stored, the key was missing or rejected, or the network failed, so none is served. A failed upload warns, and the build finishes either way. Maps you turned on yourself with `productionBrowserSourceMaps: true` are yours: a failed upload leaves them in place.
 
 | Option | Default | |
 |---|---|---|
@@ -79,7 +79,7 @@ With `@tasalio/cli` installed, `withTasalio()` turns on browser source maps and,
 | `sourceMaps` | `true` | `false` turns off maps, debug ids and the upload (`TASALIO_DISABLE`) |
 | `release` | detected | The release the maps are filed under |
 | `strict` | `false` | Fail the build when stamping or uploading fails (`TASALIO_STRICT`) |
-| `deleteSourcemapsAfterUpload` | `true` | Delete client maps once uploaded |
+| `deleteSourcemapsAfterUpload` | `true` | `false` leaves the client maps in the build output, where they are served |
 
 This runs from `compiler.runAfterProductionCompile`, which Next has from 15.4. On 15.3 `withTasalio()` makes no maps; add `@tasalio/cli/webpack` to the webpack config instead.
 
