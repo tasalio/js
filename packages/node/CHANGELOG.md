@@ -1,5 +1,11 @@
 # @tasalio/node
 
+## 0.1.1
+
+### Patch Changes
+
+- 2b8fa68: Replay masks the words in attributes wherever it masks text (`aria-label`, `aria-description`, `title`, `alt`, `placeholder`, `value`, `data-*`), and a link inside masked text keeps only its origin. `tsl-unmask` is documented, and `getUserId()` reads the identified user. Console capture on Node prints like `console`: placeholders, objects scrubbed and bounded like any record, an Error with its stack.
+
 ## 0.1.0
 
 ### Minor Changes
