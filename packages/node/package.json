@@ -196,7 +196,6 @@
     "hono": "4.13.23"
   },
   "publishConfig": {
-    "access": "public",
-    "provenance": true
+    "access": "public"
   }
 }

@@ -48,5 +48,5 @@
     "@vercel/otel": "^2.3.0",
     "react": "^19.3.1"
   },
-  "publishConfig": { "access": "public", "provenance": true }
+  "publishConfig": { "access": "public" }
 }
