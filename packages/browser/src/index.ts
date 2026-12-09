@@ -160,6 +160,8 @@ export function optOut(): void {
   const c = get();
   if (c) setConsent(c, 'denied');
 }
+/** The identified user, or `undefined` before `identify()`, after `reset()` and while consent is withheld. */
+export const getUserId = (): string | undefined => get()?.actor().user_id;
 export const getDeviceId = (): string | undefined => get()?.actor().device_id;
 export const getSessionId = (): string | undefined => get()?.actor().session_id;
 export const getReplayId = (): string | undefined => get()?.replayId;

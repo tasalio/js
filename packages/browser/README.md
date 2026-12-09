@@ -40,6 +40,7 @@ Typed events: `declare module '@tasalio/browser' { interface TasalioEvents { sig
 | `setUser`, `setTag(s)`, `setContext`, `addBreadcrumb`, `withScope(fn)` | Context for the errors that follow |
 | `optIn()`, `optOut()` | Consent (below) |
 | `flush()`, `close(timeoutMs)` | Send what is queued now; stop. Page exit sends by itself |
+| `getUserId()` | The identified user: `undefined` before `identify()`, after `reset()` and while consent is withheld |
 | `getDeviceId()`, `getSessionId()`, `getReplayId()` | To join your own data |
 | `addIntegration(integration)` | Adds `replay()` or `webVitals()` after `init` |
 
@@ -74,7 +75,7 @@ Unknown options and wrong types are logged and ignored; nothing throws.
 | `maxQueueSize`, `requestTimeoutMs`, `shutdownTimeoutMs` | `1000`, `10000`, `2000` | |
 | `logger`, `transport` | the console, `fetch` | |
 
-Replay (`replay({...})`): `sampleRate`, `onErrorSampleRate` (default 1: the last minute before an error), `minimumDurationMs` (5000), `maskAllText`, `blockSelector` (with `.tsl-block`), `maskSelector` (with `.tsl-mask`). Every input value is masked, always. A selector the browser cannot parse turns replay off with a warning, so masking never silently loses a rule.
+Replay (`replay({...})`): `sampleRate`, `onErrorSampleRate` (default 1: the last minute before an error), `minimumDurationMs` (5000), `maskAllText`, `blockSelector` (with `.tsl-block`), `maskSelector` (with `.tsl-mask`). Every input value is masked, always. Where text is masked, so are the words in its attributes (`aria-label`, `aria-description`, `title`, `alt`, `placeholder`, `value`, `data-*`), and a link (`href`, `src`, `srcset`, `action`) keeps only its origin. Inside an element with the class `tsl-unmask` text and attributes are recorded as they are, even with `maskAllText`: `maskAllText: true` with `tsl-unmask` on public pages records their words and masks the rest. A selector the browser cannot parse turns replay off with a warning, so masking never silently loses a rule.
 
 A page never notices a failing ingest: down, slow, 500, 429, 413, reset or garbage, calls return at once and nothing throws. Each client also stops at 10 events and 10 errors a second after a burst of 100, so a render loop cannot flood a project; `debug: true` says when it happens.
 
