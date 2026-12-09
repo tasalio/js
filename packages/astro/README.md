@@ -8,6 +8,7 @@ npm i @tasalio/astro
 
 ```js
 // astro.config.mjs (PUBLIC_TASALIO_KEY = the public key; TASALIO_KEY = the secret key, for on-demand routes)
+import { defineConfig } from 'astro/config';
 import tasalio from '@tasalio/astro';
 export default defineConfig({ integrations: [tasalio()] });
 ```

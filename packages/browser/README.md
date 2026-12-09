@@ -22,7 +22,9 @@ identify('user-42', { email: 'a@b.co' });
 | `@tasalio/browser/vue` | `app.use(tasalio, { router })`: component errors and route page views |
 | `@tasalio/browser/angular` | `bootstrapApplication(App, { providers: [provideTasalio({ key }), provideRouter(routes)] })`: starts Tasalio, reports what reaches Angular's `ErrorHandler`, and sends page views by route template (`/users/:id`). Angular 18+ |
 | `@tasalio/browser/replay` | `init({ integrations: [replay({ sampleRate: 0.1, onErrorSampleRate: 1 })] })`; the recorder loads on demand |
-| `@tasalio/browser/web-vitals` | `webVitals()`: LCP, INP (with the blocking script), CLS, FCP, TTFB |
+| `@tasalio/browser/web-vitals` | `init({ integrations: [webVitals()] })`: LCP, INP (with the blocking script), CLS, FCP, TTFB |
+
+`replay()` and `webVitals()` go in `init`'s `integrations`. Where something else calls `init` for you (the Nuxt module, the Astro integration), add one afterwards with `addIntegration(webVitals())`.
 
 Typed events: `declare module '@tasalio/browser' { interface TasalioEvents { signed_up: { plan: string } } }`.
 
@@ -39,6 +41,7 @@ Typed events: `declare module '@tasalio/browser' { interface TasalioEvents { sig
 | `optIn()`, `optOut()` | Consent (below) |
 | `flush()`, `close(timeoutMs)` | Send what is queued now; stop. Page exit sends by itself |
 | `getDeviceId()`, `getSessionId()`, `getReplayId()` | To join your own data |
+| `addIntegration(integration)` | Adds `replay()` or `webVitals()` after `init` |
 
 ## Options
 
@@ -89,18 +92,20 @@ With React 19 pass reactErrorHandler() to createRoot's onUncaughtError and onCau
 
 ## Script tag
 
+Each release is served at `https://in.tasalio.com/sdk/<version>/tasalio.min.js` and never changes there. Its `integrity` hashes are in `sri.json` beside it, the same file the package ships as `@tasalio/browser/sri.json` (`{ "tasalio.min.js": "sha384-…" }`). The tag with the current version and its hash is at [tasalio.com/docs/install/script](https://tasalio.com/docs/install/script):
+
 ```html
-<script src="https://in.tasalio.com/sdk/0.1.0/tasalio.min.js" data-key="tsl_pk_..." data-replay
-  integrity="sha384-..." crossorigin="anonymous" async></script>
+<script src="https://in.tasalio.com/sdk/<version>/tasalio.min.js" data-key="tsl_pk_..." data-replay
+  integrity="<hash from sri.json>" crossorigin="anonymous" async></script>
 ```
 
-Every `data-*` attribute is an `init` option (`data-flush-interval-ms="1000"`). Each version's `integrity` hashes ship in the package as `@tasalio/browser/sri.json` (`{ "tasalio.min.js": "sha384-…" }`), and the install guide prints them; `openssl dgst -sha384 -binary tasalio.min.js | openssl base64 -A` gives the same value.
+Every `data-*` attribute is an `init` option (`data-flush-interval-ms="1000"`); `data-replay` adds replay.
 
-To call the SDK before it has loaded, use the stub: it queues calls in `Tasalio.q`, loads the script with its `integrity`, and the queued calls run in order once it arrives.
+To call the SDK before it has loaded, use the stub, with the same version and hash: it queues calls in `Tasalio.q`, loads the script with its `integrity`, and the queued calls run in order once it arrives.
 
 ```html
 <script>
-!function(w,d,s){w.Tasalio=w.Tasalio||{q:[]};["init","track","identify","page","setUser","reset","captureException","captureMessage","optIn","optOut"].forEach(function(m){Tasalio[m]=Tasalio[m]||function(){Tasalio.q.length<500&&Tasalio.q.push([m].concat([].slice.call(arguments)))}});s=d.createElement("script");s.async=!0;s.crossOrigin="anonymous";s.integrity="sha384-...";s.src="https://in.tasalio.com/sdk/0.1.0/tasalio.min.js";d.head.appendChild(s)}(window,document);
+!function(w,d,s){w.Tasalio=w.Tasalio||{q:[]};["init","track","identify","page","setUser","reset","captureException","captureMessage","optIn","optOut"].forEach(function(m){Tasalio[m]=Tasalio[m]||function(){Tasalio.q.length<500&&Tasalio.q.push([m].concat([].slice.call(arguments)))}});s=d.createElement("script");s.async=!0;s.crossOrigin="anonymous";s.integrity="<hash from sri.json>";s.src="https://in.tasalio.com/sdk/<version>/tasalio.min.js";d.head.appendChild(s)}(window,document);
 Tasalio.init({ key: "tsl_pk_..." });
 </script>
 ```

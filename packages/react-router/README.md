@@ -13,6 +13,8 @@ export { handleError, instrumentations } from '@tasalio/react-router';
 init();
 
 // app/entry.client.tsx
+import { hydrateRoot } from 'react-dom/client';
+import { HydratedRouter } from 'react-router/dom';
 import { init, onError } from '@tasalio/react-router/client';
 init({ key: import.meta.env.VITE_TASALIO_KEY }); // the public key
 hydrateRoot(document, <HydratedRouter onError={onError} />);

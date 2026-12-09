@@ -11,7 +11,9 @@ npm i -D @tasalio/cli   # debug ids and source maps
 
 ```ts
 // next.config.ts
+import type { NextConfig } from 'next';
 import { withTasalio } from '@tasalio/nextjs';
+const nextConfig: NextConfig = {};
 export default withTasalio(nextConfig, { tunnelRoute: '/t' });
 
 // instrumentation.ts (TASALIO_KEY = the secret key)
