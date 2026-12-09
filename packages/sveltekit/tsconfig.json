@@ -4,6 +4,8 @@
     "types": ["node"],
     "paths": {
       "@tasalio/browser": ["../browser/src/index.ts"],
+      "@tasalio/browser/replay": ["../browser/src/replay.ts"],
+      "@tasalio/browser/web-vitals": ["../browser/src/web-vitals.ts"],
       "@tasalio/node": ["../node/src/index.ts"]
     }
   },
