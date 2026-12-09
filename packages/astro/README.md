@@ -25,4 +25,15 @@ import { logger, startSpan, captureException } from '@tasalio/astro';
 - Page views of on-demand pages carry the route pattern as `$route`. A prerendered page has no server at request time, so its page view carries only its path.
 - The server side runs on Node (the node adapter, or Vercel and Netlify functions, which flush through `waitUntil`) and on the Cloudflare adapter, where the edge build is loaded by its export conditions and each request flushes through `locals.runtime.ctx.waitUntil`.
 
+## Session replay and web vitals
+
+```js
+// astro.config.mjs
+import { defineConfig } from 'astro/config';
+import tasalio from '@tasalio/astro';
+export default defineConfig({ integrations: [tasalio({ replay: { sampleRate: 0.1 }, webVitals: true })] });
+```
+
+`replay` is `true` or the options of `replay()`: `sampleRate`, `onErrorSampleRate`, `minimumDurationMs`, `maskAllText`, `blockSelector` and `maskSelector`, as in [`@tasalio/browser`](https://www.npmjs.com/package/@tasalio/browser). The code of each is loaded only when its option is set, and the recorder only when a session is recorded. Web vitals are LCP, INP, CLS, FCP and TTFB.
+
 Supported: Astro 5 and later, Node `^22.22.0 || >=24.13.0`. Before 1.0 a minor release may change the API; see the changelog.

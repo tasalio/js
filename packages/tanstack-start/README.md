@@ -44,4 +44,16 @@ await startSpan('charge card', async () => {
 });
 ```
 
+## Session replay and web vitals
+
+```ts
+// src/client.tsx, before hydrateRoot
+import { init } from '@tasalio/tanstack-start/client';
+import { replay } from '@tasalio/tanstack-start/replay';
+import { webVitals } from '@tasalio/tanstack-start/web-vitals';
+init({ key: import.meta.env.VITE_TASALIO_KEY, integrations: [replay({ sampleRate: 0.1 }), webVitals()] });
+```
+
+Add both to the `integrations` of the `init` call you already have. `replay()` takes `sampleRate`, `onErrorSampleRate`, `minimumDurationMs`, `maskAllText`, `blockSelector` and `maskSelector`, as in [`@tasalio/browser`](https://www.npmjs.com/package/@tasalio/browser). The recorder is loaded only when a session is recorded. Web vitals are LCP, INP, CLS, FCP and TTFB.
+
 Supported: TanStack Start 1.132 and later, Node `^22.22.0 || >=24.13.0`. Before 1.0 a minor release may change the API; see the changelog.

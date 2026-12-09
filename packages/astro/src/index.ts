@@ -1,5 +1,5 @@
 import type { AstroIntegration } from 'astro';
-import type { BrowserOptions } from '@tasalio/browser';
+import type { Options } from './client';
 
 export * from '@tasalio/node';
 
@@ -8,7 +8,7 @@ export * from '@tasalio/node';
  * and with an adapter, server errors, spans and logs for on-demand routes (key from `TASALIO_KEY`).
  * Options must be plain JSON: they are written into the page script.
  */
-export default function tasalio(options: BrowserOptions = {}): AstroIntegration {
+export default function tasalio(options: Options = {}): AstroIntegration {
   return {
     name: '@tasalio/astro',
     hooks: {

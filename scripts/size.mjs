@@ -31,6 +31,17 @@ for (const [name, size, ceiling] of [
   failed ||= over;
   console.log(`${over ? 'FAIL' : 'ok  '} ${name.padEnd(34)} ${kb(size).padStart(9)} / ${ceiling} KB`);
 }
+// A framework app that has not switched replay or web vitals on downloads none of their code with its client entry.
+const init = `import { init } from './client.js'; init({});`;
+const use = { nextjs: init, sveltekit: `import { tasalio } from './client.js'; tasalio({});`, 'react-router': init, 'tanstack-start': init, nuxt: `import plugin from './client.js'; plugin(globalThis.nuxtApp);`, astro: `import { start } from './client.js'; start({});` };
+for (const [name, contents] of Object.entries(use)) {
+  const resolveDir = new URL(`../packages/${name}/dist/`, import.meta.url).pathname;
+  const out = await build({ stdin: { contents, resolveDir, loader: 'js' }, bundle: true, minify: true, format: 'esm', target: 'es2020', write: false, splitting: true, outdir: '/out', logLevel: 'error', external: ['react', 'react-dom', 'react-router', 'vue', '$app/*', 'next', 'next/*', '@tanstack/*'] });
+  const entry = out.outputFiles.find((f) => f.path.endsWith('stdin.js'));
+  const carries = /tsl_replay_buffer|is not valid CSS here|\$web_vital/.test(entry.text);
+  failed ||= carries;
+  console.log(`${carries ? 'FAIL' : 'ok  '} ${`@tasalio/${name} client entry`.padEnd(34)} ${kb(gzipSync(entry.contents, { level: 9 }).length).padStart(9)}   without replay or web vitals code`);
+}
 // The support policy promises ES2020 browsers (Chrome 80, Firefox 78, Safari 14): no newer syntax ships.
 for (const f of readdirSync(dist).filter((f) => f.endsWith('.js'))) {
   try {

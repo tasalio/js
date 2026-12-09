@@ -87,4 +87,17 @@ This runs from `compiler.runAfterProductionCompile`, which Next has from 15.4. O
 
 `onRequestError` keeps the request's own scope (the user and tags set during it) and, on Vercel and other serverless hosts, sends through `waitUntil`. Requests for `/_next/static`, Next's dev endpoints and the tunnel route get no span.
 
+## Session replay and web vitals
+
+```ts
+// instrumentation-client.ts
+import { init } from '@tasalio/nextjs/client';
+import { replay } from '@tasalio/nextjs/replay';
+import { webVitals } from '@tasalio/nextjs/web-vitals';
+init({ host: '/t', integrations: [replay({ sampleRate: 0.1 }), webVitals()] });
+export { onRouterTransitionStart } from '@tasalio/nextjs/client';
+```
+
+Add both to the `integrations` of the `init` call you already have. `replay()` takes `sampleRate`, `onErrorSampleRate`, `minimumDurationMs`, `maskAllText`, `blockSelector` and `maskSelector`, as in [`@tasalio/browser`](https://www.npmjs.com/package/@tasalio/browser). The recorder is loaded only when a session is recorded. Web vitals are LCP, INP, CLS, FCP and TTFB.
+
 Supported: Next.js 15.3 and later, App and Pages Router, Node `^22.22.0 || >=24.13.0`. Before 1.0 a minor release may change the API; see the changelog.

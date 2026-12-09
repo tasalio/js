@@ -20,8 +20,10 @@ const defineNuxtPlugin = <T>(plugin: T): T => plugin;
 
 /** The Nuxt client plugin the module adds: component errors, and page views by route template such as `/users/:id`. */
 export default defineNuxtPlugin((nuxtApp: NuxtApp): void => {
-  const options = Object.fromEntries(Object.entries(nuxtApp.$config.public.tasalio ?? {}).filter(([, v]) => v !== ''));
+  const { replay, webVitals, ...options } = Object.fromEntries(Object.entries(nuxtApp.$config.public.tasalio ?? {}).filter(([, v]) => v !== ''));
   const c = init(options);
+  if (replay) void import('@tasalio/browser/replay').then((m) => c.use(m.replay(replay === true ? {} : replay)));
+  if (webVitals) void import('@tasalio/browser/web-vitals').then((m) => c.use(m.webVitals()));
   nuxtApp.vueApp.use(tasalio);
   const router = nuxtApp.$router;
   c.routed = true;
