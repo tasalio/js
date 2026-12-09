@@ -160,6 +160,17 @@ it('console breadcrumbs stay small for a huge object', () => {
   expect(crumb.message).not.toContain('"p"');
 });
 
+it('request and navigation breadcrumbs lose userinfo, query and ids', async () => {
+  const { c } = start({ defaultIntegrations: false });
+  c.use(sdk.breadcrumbs());
+  const back = location.pathname;
+  await fetch(`${location.origin}/orders/48213/pay?token=abc#top`).catch(() => {});
+  history.pushState(null, '', '/u/dana@example.com/profile');
+  history.pushState(null, '', back);
+  expect(c.page.crumbs.find((b) => b.category === 'fetch')!.data!['url']).toBe(`${location.origin}/orders/*/pay`);
+  expect(c.page.crumbs.find((b) => b.category === 'navigation')!.data!['to']).toBe('/u/*/profile');
+});
+
 it('no dead click for new tabs, downloads or keyboard clicks', async () => {
   const { c, ingest } = start({ defaultIntegrations: false });
   c.use(sdk.clicks());

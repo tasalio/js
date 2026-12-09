@@ -188,9 +188,9 @@ it('fetch over XMLHttpRequest sends one traceparent and one breadcrumb', async (
   try {
     const c = sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: new Ingest().transport, tracePropagationTargets: ['api.test'] }, storage, {}, [sdk.network()]);
     await c.loaded;
-    await (g['fetch'] as typeof polyfill)('https://api.test/y');
+    await (g['fetch'] as typeof polyfill)('https://u:p@api.test/y/48213?token=abc');
     expect(headers.filter(([k]) => k === 'traceparent')).toHaveLength(1);
-    expect(c.page.crumbs.filter((b) => b.category === 'fetch')).toHaveLength(1);
+    expect(c.page.crumbs.filter((b) => b.category === 'fetch').map((b) => b.data!['url'])).toEqual(['https://api.test/y/*']);
   } finally {
     for (const k of ['window', 'XMLHttpRequest', 'fetch']) delete g[k];
   }

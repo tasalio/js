@@ -3,6 +3,7 @@ import { remoteConfig } from '@tasalio/core/config';
 import { DEVICE_DEFAULTS, DeviceClient, setConsent, type DeviceOptions, type Saved, type Store } from '@tasalio/core/device';
 import { capture, captureMessage as coreMessage, debugIds, installNoise, type Exception, type Hint } from '@tasalio/core/errors';
 import { gzip, post, type Fetch } from '@tasalio/core/http';
+import { reduceUrl } from '@tasalio/core/normalize';
 import type { Breadcrumb, EventName, EventProps, Integration } from '@tasalio/core/options';
 import { onRequest } from '@tasalio/core/patch';
 import { consoleCrumbs, addBreadcrumb as crumb, fork, handle, newTrace, register as reg, setContext as ctx, setTag as tag, setTags as tags, setUser as user, unregister as unreg, type ScopeHandle } from '@tasalio/core/scope';
@@ -222,7 +223,7 @@ export const network = (): Integration =>
   integration('network', (c) =>
     onRequest((req) => {
       if (req.url.startsWith(c.o.host) || /:8081\//.test(req.url)) return;
-      const url = req.url.split(/[?#]/)[0];
+      const url = reduceUrl(req.url);
       const ids = c.actor();
       return {
         headers: propagates(req.url, c.targets) ? { traceparent: traceparent(c.page.trace, hex(8)), baggage: baggage('', { device_id: ids.device_id, session_id: ids.session_id }), ...(c.page.trace.ts ? { tracestate: c.page.trace.ts } : {}) } : undefined,
