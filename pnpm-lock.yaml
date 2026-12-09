@@ -545,6 +545,9 @@ importers:
 
   packages/react-native:
     devDependencies:
+      '@react-native-async-storage/async-storage':
+        specifier: ^3.1.1
+        version: 3.1.1(react-native@0.88.1(@babel/core@8.1.0)(@react-native/metro-config@0.88.1(@babel/core@8.1.0)(supports-color@7.2.0))(@types/react@19.3.3)(react@19.3.1)(supports-color@7.2.0))(react@19.3.1)
       '@types/react':
         specifier: ^19.0.0
         version: 19.3.3
@@ -16180,6 +16183,12 @@ snapshots:
       idb: 8.0.3
       react: 19.3.1
       react-native: 0.88.1(@babel/core@7.29.16(supports-color@7.2.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.16(supports-color@7.2.0))(supports-color@7.2.0))(@types/react@19.3.3)(react@19.3.1)(supports-color@7.2.0)
+
+  '@react-native-async-storage/async-storage@3.1.1(react-native@0.88.1(@babel/core@8.1.0)(@react-native/metro-config@0.88.1(@babel/core@8.1.0)(supports-color@7.2.0))(@types/react@19.3.3)(react@19.3.1)(supports-color@7.2.0))(react@19.3.1)':
+    dependencies:
+      idb: 8.0.3
+      react: 19.3.1
+      react-native: 0.88.1(@babel/core@8.1.0)(@react-native/metro-config@0.88.1(@babel/core@8.1.0)(supports-color@7.2.0))(@types/react@19.3.3)(react@19.3.1)(supports-color@7.2.0)
 
   '@react-native/asset-utils@0.88.1': {}
 

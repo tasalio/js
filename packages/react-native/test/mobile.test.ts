@@ -7,6 +7,7 @@ vi.mock('react-native', () => ({
 }));
 import * as sdk from '../src/client';
 import { Ingest } from '../../../test/runner';
+import manifest from '../package.json';
 
 const disk = new Map<string, string>();
 const storage = {
@@ -252,4 +253,20 @@ it('the release is <version>+<build>, as the CLI uploads, and an EAS Update keep
   } finally {
     delete g.expo;
   }
+});
+
+it('with no storage given it uses the AsyncStorage the app installed, which the manifest names as an optional peer', async () => {
+  vi.doMock('@react-native-async-storage/async-storage', () => ({ default: storage }));
+  const warned: string[] = [];
+  const logger = { debug: () => {}, info: () => {}, warn: (m: string) => warned.push(m), error: () => {} };
+  const { init } = await import('../src/index');
+  const c = init({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: new Ingest().transport, defaultIntegrations: false, logger });
+  await c.loaded;
+  sdk.identify('u1');
+  await vi.waitFor(() => expect(disk.get('tsl_uid')).toContain('u1'));
+  expect(warned).toEqual([]);
+
+  const name = '@react-native-async-storage/async-storage';
+  expect(manifest.peerDependencies).toHaveProperty([name]);
+  expect(manifest.peerDependenciesMeta[name]).toEqual({ optional: true });
 });

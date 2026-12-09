@@ -3,8 +3,10 @@
 Tasalio for React Native and Expo: errors, events, screens, sessions and an offline queue. JavaScript only, so it runs in Expo Go. MIT.
 
 ```sh
-npx expo install @tasalio/react-native
+npx expo install @tasalio/react-native @react-native-async-storage/async-storage
 ```
+
+AsyncStorage is an optional peer: the SDK keeps identity and unsent records in it between launches, and without it (or [your own `storage`](#storage)) keeps them in memory until the app closes.
 
 ```tsx
 // app/_layout.tsx (EXPO_PUBLIC_TASALIO_KEY = the public key; never put the secret key in an app)
