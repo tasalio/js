@@ -8,7 +8,7 @@ import type { CommonOptions, Integration } from '@tasalio/core/options';
 import { addBreadcrumb, fork, handle, newScope, newTrace, register, setContext, setTag, setTags, setUser, unregister, type Scope, type ScopeHandle, type Trace } from '@tasalio/core/scope';
 import { baggage, fromHeaders, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { validId } from '@tasalio/core/traits';
-import { attempt, hex, isObj, now, str, within, type Props } from '@tasalio/core/util';
+import { attempt, cut, hex, isObj, now, str, within, type Props } from '@tasalio/core/util';
 import { VERSION } from './version';
 
 export interface ServerOptions extends CommonOptions {
@@ -66,7 +66,7 @@ const SEVERITY = { trace: 1, debug: 5, info: 9, warn: 13, error: 17, fatal: 21 }
 export type LogLevel = keyof typeof SEVERITY;
 type Value = { stringValue: string } | { intValue: string } | { doubleValue: number } | { boolValue: boolean };
 const value = (v: unknown): Value =>
-  typeof v === 'boolean' ? { boolValue: v } : typeof v === 'number' ? (Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v }) : { stringValue: typeof v === 'string' ? v.slice(0, 2048) : JSON.stringify(v)?.slice(0, 2048) ?? '' };
+  typeof v === 'boolean' ? { boolValue: v } : typeof v === 'number' ? (Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v }) : { stringValue: cut(typeof v === 'string' ? v : JSON.stringify(v) ?? '', 2048) };
 const attrs = (m: Props) => Object.entries(m).filter(([, v]) => v !== undefined && v !== null).slice(0, 128).map(([key, v]) => ({ key, value: value(v) }));
 const nanos = (ms: number) => `${Math.round(ms * 1000)}000`;
 
@@ -227,14 +227,14 @@ export class ServerClient extends Core {
       const exception = a['exception'];
       delete a['exception'];
       if (exception instanceof Error && SEVERITY[level] >= 17) capture(this, exception, { mechanism: 'logger', handled: true, level: level === 'fatal' ? 'fatal' : 'error' });
-      if (exception instanceof Error) Object.assign(a, { 'exception.type': exception.name, 'exception.message': exception.message, 'exception.stacktrace': exception.stack?.slice(0, 16_384) });
+      if (exception instanceof Error) Object.assign(a, { 'exception.type': exception.name, 'exception.message': exception.message, 'exception.stacktrace': exception.stack && cut(exception.stack, 16_384) });
       const t = now();
       const record: Props = {
         timeUnixNano: nanos(t),
         observedTimeUnixNano: nanos(t),
         severityNumber: SEVERITY[level],
         severityText: level,
-        body: { stringValue: str(message).slice(0, 32_768) },
+        body: { stringValue: cut(str(message), 32_768) },
         attributes: attrs({ ...this.clean(a, 120), ...this.ids(scope) }),
         traceId: scope.trace.t,
         spanId: scope.trace.s,

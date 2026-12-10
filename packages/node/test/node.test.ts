@@ -390,3 +390,15 @@ it('console capture prints like console: placeholders, objects scrubbed and boun
   expect(line).toMatch(/^signed in u1 \{ password: '\[Filtered\]', deep: \{ a: \{ b: '\[Object\]' \} \} \} Error: boom\n    at /);
 });
 
+
+it('a log body or object attribute cut at its limit never splits a character', async () => {
+  start();
+  const obj = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`k${String(i).padStart(2, '0')}`, '😀'.repeat(63)]));
+  sdk.logger.info('a'.repeat(32_767) + '😀', { obj });
+  await sdk.flush();
+  const record = sent.filter((s) => s.path === '/v1/logs').flatMap((s) => (s.body as { resourceLogs: { scopeLogs: { logRecords: Record<string, unknown>[] }[] }[] }).resourceLogs[0]!.scopeLogs[0]!.logRecords)[0]!;
+  const body = (record['body'] as { stringValue: string }).stringValue;
+  const attribute = (attr(record, 'obj') as { stringValue: string }).stringValue;
+  expect([body.isWellFormed(), attribute.isWellFormed()]).toEqual([true, true]);
+  expect(Buffer.byteLength(body)).toBe(32_767);
+});
