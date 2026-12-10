@@ -35,6 +35,10 @@ With React Navigation instead of Expo Router: `<NavigationContainer ref={ref} on
 
 Identity and the unsent queue are kept between launches in `storage`: anything with `getItem`, `setItem` and `removeItem` that return promises, such as AsyncStorage or an MMKV wrapper. The queue can reach 1 MB, so use a store without a small value limit (not `expo-secure-store`).
 
+The queue is written in segments, so a save writes only what is new, and a fatal crash is one small write before React Native's own handler runs. Storage that cannot be read is not treated as empty: an app woken before the phone's first unlock (a push, a prewarm) waits for the app to come to the front and reads again, so it is never a new device and never writes over the real one. If storage still cannot be read, that launch keeps everything in memory and says so once.
+
+The SDK is JavaScript only, so it cannot keep its storage out of device backups. A restored backup brings the old device id and unsent queue with it; ingest drops records it has already taken by their `event_id`. To make a restore a new device, leave AsyncStorage out of the backup in the app: `android:dataExtractionRules` and `android:fullBackupContent` on Android, `isExcludedFromBackup` on the storage directory on iOS.
+
 Without `storage`, the SDK uses `@react-native-async-storage/async-storage` if your app has it installed. Otherwise it keeps everything in memory until the app closes and logs one warning. `persistence: 'memory'` keeps nothing on purpose.
 
 ## Releases and source maps
@@ -47,15 +51,17 @@ Each frame names the bundle, `app:///main.jsbundle` on iOS and `app:///index.and
 
 ## API and options
 
-The same calls as `@tasalio/browser` (`track`, `identify`, `reset`, `register`, `captureException`, `setUser`, `setTag`, `addBreadcrumb`, `optIn`, `optOut`, `flush`, `close`, `getDeviceId`, `getSessionId`), plus `screen(name)` and `trackNavigation(ref)`. The options are the browser's shared ones (`key`, `host`, `enabled`, `debug`, `release`, `environment` (`development` under `__DEV__` when unset), sample rates, `consent`, `cookielessMode`, session timeouts, `before*` hooks, `ignoreErrors`, `redactedKeys`, `tracePropagationTargets`, `integrations`, `defaultIntegrations`, queue and timeout settings, `logger`, `transport`), plus `storage` and `persistence: 'storage' | 'memory'`.
+The same calls as `@tasalio/browser` (`track`, `identify`, `reset`, `register`, `captureException`, `setUser`, `setTag`, `addBreadcrumb`, `optIn`, `optOut`, `flush`, `close`, `getDeviceId`, `getSessionId`), plus `screen(name)` and `trackNavigation(ref)`. A screen name that is a path or a deep link (`/orders/9f8e…`, `myapp://login/magic/7f3a…?token=…`) is sent like a page URL: its `utm_*` parameters are read, then the query goes and token-like segments become `*`. Requests carry at most 50 records (`maxBatchSize`), and an answer from a captive portal or a proxy keeps the queue. The options are the browser's shared ones (`key`, `host`, `enabled`, `debug`, `release`, `environment` (`development` under `__DEV__` when unset), sample rates, `consent`, `cookielessMode`, session timeouts, `before*` hooks, `ignoreErrors`, `redactedKeys`, `tracePropagationTargets`, `integrations`, `defaultIntegrations`, queue and timeout settings, `logger`, `transport`), plus `storage` and `persistence: 'storage' | 'memory'`.
 
 Default integrations: errors, lifecycle, network and console breadcrumbs. `consent: 'pending'` sends events without identity until `optIn()`. A failing ingest (down, slow, 500, 429, 413, garbage) never reaches the app: calls return at once and nothing throws.
 
-Each record carries the OS and version, device model and manufacturer, emulator, locale, time zone, screen size, app version and build, and for EAS Updates the update id, channel, runtime version and emergency launches.
+Each record carries the OS and version, device model and manufacturer, emulator, locale, time zone (`$timezone`), screen size, app version and build apart (`$app_version`, `$app_build`), and for EAS Updates the update id, channel, runtime version and emergency launches. The screen, locale and time zone are read again when the app comes back to the front and when the screen changes.
+
+**Crashes:** uncaught JavaScript errors, React render errors and unhandled promise rejections are captured. Native crashes (Swift, Kotlin, C++), ANRs and out-of-memory kills are not: the SDK has no native module.
 
 ## Overhead
 
-The SDK shares its core with `@tasalio/browser`, whose numbers are measured in `scripts/bench-browser.mjs`: a `track()` costs about 34 µs and the queue at its cap about 1 MB.
+The SDK shares its core with `@tasalio/browser`, whose numbers are measured in `scripts/bench-browser.mjs`: a `track()` costs about 33 µs and the queue at its cap about 1 MB.
 
 ## Support
 

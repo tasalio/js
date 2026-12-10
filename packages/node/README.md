@@ -43,11 +43,43 @@ On Workers, Vercel Edge and other edge runtimes, bundlers pick the edge build of
 - **context lines**: five lines of source around in-app frames, from source files only.
 - Known noise is dropped, errors seen twice are sent once, and a repeated error within 5 s is counted, not sent.
 
-`captureConsole: true` adds `console.*` as logs. `defaultIntegrations: false` turns everything above off.
+- **signals**: on `SIGTERM` or `SIGINT` the queue is flushed within `shutdownTimeoutMs` (200 ms on Vercel), then the signal does what it would have done: the process ends with the same exit code as without Tasalio. With a listener of your own, yours decides when the process ends. `handleSignals: false` leaves signals and the exit flush to you: call `close()`.
+- A request from a crawler gets no SERVER span.
+
+`captureConsole: true` adds `console.*` as logs, `captureConsole: ['error', 'warn']` only those methods. `defaultIntegrations: false` turns everything above off.
+
+## Heartbeats
+
+```ts
+await withHeartbeat('nightly-sync', () => sync(), { monitor: { schedule: '0 3 * * *', timezone: 'Europe/Amsterdam', grace: 10 } });
+```
+
+A handle (`nightly-sync`) checks in with the secret key, and `monitor` creates the heartbeat or updates it: `name`, `schedule` (a cron expression) or `interval_seconds`, `timezone` and `grace` minutes. A 32-character token from Tasalio still works without a key. `withHeartbeat` sends `start`, then `ok` with the duration or `fail` with `Type: message` of what was thrown, which is also reported as an error tagged with the handle. `checkIn(handle, 'start' | 'ok' | 'fail' | exitCode, { monitor?, runId?, durationMs?, output? })` does one by hand. `startHeartbeat(handle, { intervalMs, monitor })` checks in on a timer (30 s at least) that never keeps the process alive; `.stop()` ends it.
+
+Check-ins go in order, each tried three times; a handle Tasalio answers 404 for is not tried again, and at most 100 wait at once (the newest is dropped). In a `development`, `dev`, `local`, `test` or `testing` environment they are not sent unless `heartbeats: true`.
+
+Scheduler hooks send the job's own schedule and timezone as the monitor. They check in only the jobs you give a handle, by the job's name:
+
+```ts
+instrumentCron(cron, { 'nightly sync': 'nightly-sync' }); // node-cron: cron.schedule(expr, fn, { name: 'nightly sync' })
+instrumentCronJob(CronJob, { digest: 'weekly-digest' }); // cron: CronJob.from({ name: 'digest', cronTime, onTick })
+instrumentNodeSchedule(schedule, { backup: 'backup' }); // node-schedule: schedule.scheduleJob('backup', rule, fn)
+```
+
+A third argument, `{ all: true }`, checks in every named job under the handle made from its name (lower case, other characters as `-`). A job that runs more often than once a minute gets no heartbeat. A Vercel cron route is a handler like any other: `export const GET = () => withHeartbeat('nightly-sync', job, { monitor: { schedule: '0 3 * * *' } })`.
+
+## Logs from pino and winston
+
+```ts
+const log = pino({ level: 'info' }, pinoStream()); // or one stream of pino.multistream
+const log = winston.createLogger({ transports: [winstonTransport()] });
+```
+
+Both run in your process, so a line carries the trace of the request it was written in and `flush()` covers it. Bindings, the merged object and metadata become attributes, level names are kept as the logger wrote them, and an `err` or `error` at error level is reported as an error once. Neither package is a dependency. `logLevel` is the lowest level sent and `maxLogsPerSecond` the most records a second; what goes over is counted and reported, not queued.
 
 ## API
 
-`track(name, props?, { userId?, deviceId?, timestamp? })`, `identify(userId, set?, setOnce?)`, `setTraits`, `unsetTraits`, `setUser(id | null)`, `setTag`, `setTags`, `setContext`, `register`, `registerOnce`, `unregister`, `addBreadcrumb`, `captureException(error, hint?)`, `captureMessage(message, level?)`, `logger.trace|debug|info|warn|error|fatal(message, attributes?)` (an `exception` attribute at error level is also reported as an error), `startSpan(name, fn, { kind?, attributes? })`, `withScope(fn)`, `enterScope(fn)` (a fresh scope for a job), `scopeFromRequest(req)`, `checkIn(token, 'start' | 'ok' | 'fail' | exitCode)`, `withHeartbeat(token, fn)`, `instrumentCron(cron, { [jobName]: token })` for node-cron jobs scheduled with that `name`, `flush(ms?)`, `close(ms?)`, `createClient(options)` for a second project.
+`track(name, props?, { userId?, deviceId?, timestamp? })`, `identify(userId, set?, setOnce?)`, `setTraits`, `unsetTraits`, `setUser(id | null)`, `setTag`, `setTags`, `setContext`, `register`, `registerOnce`, `unregister`, `addBreadcrumb`, `captureException(error, hint?)`, `captureMessage(message, level?)`, `logger.trace|debug|info|warn|error|fatal(message, attributes?)` (an `exception` attribute at error level is also reported as an error), `startSpan(name, fn, { kind?, attributes? })`, `withScope(fn)`, `enterScope(fn)` (a fresh scope for a job), `scopeFromRequest(req)`, `checkIn(handle, 'start' | 'ok' | 'fail' | exitCode, options?)`, `withHeartbeat(handle, fn, { monitor? })`, `startHeartbeat(handle, { intervalMs, monitor? })`, `pinoStream()`, `winstonTransport()`, `instrumentCron(cron, { [jobName]: handle })` for node-cron jobs scheduled with that `name`, `flush(ms?)`, `close(ms?)`, `createClient(options)` for a second project.
 
 **Logout:** `reset()` clears the scope's user, device, session and registered properties; tags and context stay.
 
@@ -73,18 +105,29 @@ Every option also reads from the environment where shown. Unknown options and wr
 | `tracesSampleRate` | `TASALIO_TRACES_SAMPLE_RATE`, `1` | Follows an incoming trace's decision |
 | `tracePropagationTargets` | `[]` | Strings or patterns of hosts that receive `traceparent` and `baggage` |
 | `ignoreErrors` | `[]` | Strings or patterns matched against an error's type and message |
-| `redactedKeys` | `[]` | Added to the built-in keys whose values become `[Filtered]` |
-| `sendDefaultPii` | `false` | |
+| `redactedKeys` | `[]` | Words or patterns added to the built-in keys whose values become `[Filtered]` |
+| `redactValues` | `[]` | Literal values, of 8 bytes or more, that become `[Filtered]` wherever they appear. Credentials, card numbers and IBANs in any string are filtered without it, after the `before*` hooks and before a string is cut |
+| `redactEnvValues` | `true` | The values of environment variables with a sensitive name (`DATABASE_PASSWORD`, `STRIPE_SECRET_KEY`) are filtered the same way |
+| `requestHeaders` | `[]` | Request headers recorded besides the safe seven (`host`, `user-agent`, `referer`, `accept`, `accept-language`, `content-type`, `content-length`). A credential header is `[Filtered]` whatever this says |
+| `sendDefaultPii` | `false` | `true` records every request header (credentials still filtered) and the client's address |
+| `serverName` | | `host.name` on logs and spans; not sent unless set |
+| `logLevel` | `TASALIO_LOG_LEVEL`, `info` | The lowest level sent as a log; `off` sends none |
+| `maxLogsPerSecond` | `TASALIO_MAX_LOGS_PER_SECOND`, `1000` | In bursts of ten times as many; logs over it are counted and reported, not queued. `0` turns it off |
+| `heartbeats` | `TASALIO_HEARTBEATS`, `true`; `false` in a development or test environment | Whether check-ins are sent |
+| `handleSignals` | `TASALIO_HANDLE_SIGNALS`, `true` | Flush on `SIGTERM`, `SIGINT` and exit; `false` leaves them to you |
+| `maxErrorsPerMinute` | `100` | Occurrences of one error shape sent a minute; the rest are counted |
 | `beforeSend`, `beforeTrack`, `beforeSendLog`, `beforeSendSpan`, `beforeBreadcrumb` | | Return the record, a changed one, or `null` to drop it |
 | `initialScope` | | `{ userId?, deviceId?, tags? }` every record starts with |
-| `captureConsole` | `false` | `console.*` lines become logs |
+| `captureConsole` | `false` | `console.*` lines become logs: `true`, or the methods, `['error', 'warn']` |
 | `processHandlers` | `true` | The process integration above |
-| `contextLines` | `5` | `0` turns source context off |
+| `sourceContextLines` | `5` | `0` turns source context off (`contextLines` is its old name) |
 | `spool` | | A file path: records unsent at exit wait in `<spool>.<pid>` for the next start |
 | `flushAt` | `100` | Records that trigger a send |
 | `flushIntervalMs` | `5000` | |
-| `maxQueueSize` | `1000` | Records held; the queue also holds at most 16 MiB. The oldest events go first, errors last |
-| `requestTimeoutMs` | `10000` | |
+| `maxQueueSize` | `10000` | Records held; logs and spans have a queue of the same size of their own. The oldest events go first, errors last |
+| `maxQueueBytes` | 16 MiB | Bytes held across every queue |
+| `maxBatchSize` | `1000` | Records in one request; halved after a timeout, back after an accepted one |
+| `requestTimeoutMs` | `10000` | One deadline for the whole request: connect, send and the answer. A kept-alive connection that was closed under the request is retried at once on a new one |
 | `shutdownTimeoutMs` | `2000` | The whole budget of `close()` and of serverless flushes |
 | `integrations`, `defaultIntegrations` | `[]`, `true` | |
 | `logger` | the console | Where the SDK's own messages go |
@@ -98,11 +141,17 @@ On Node the SDK sends with `node:https` through its own keep-alive agent, which 
 
 `node --expose-gc scripts/bench-node.mjs` in the repository, Node 24 on an Apple M-series laptop:
 
-| | |
-| --- | --- |
-| Per request, plain `node:http` server | +29 µs at p50, +97 µs at p99 |
-| Queue at its cap | 0.9 MB for 1,000 events of 1 KB |
-| Send path | 20 µs of CPU per record (serialise, gzip, send) |
+| | Measured | Budget |
+| --- | --- | --- |
+| `track()` | 4 to 5 µs, about 700 B kept a call | 10 µs, 4 KiB |
+| `captureException()`, the first of its kind | 16 to 25 µs | 100 µs |
+| `captureException()`, deduplicated | 0.1 µs | 5 µs |
+| Per request, plain `node:http` server | +20 to 40 µs at p50, +100 to 125 µs at p99 | 20 µs, 100 µs |
+| Send path | 18 to 24 µs of CPU a record (serialise, gzip, send) | 5 µs |
+| Queue at 1,000 records of 1 KiB | 1.0 MB | 2 MiB |
+| Requests for 1,000 events | 2 | |
+
+The budgets are the SDK specification's; the request and send costs are over theirs today, and the numbers are published as measured. On every pull request CI runs the same script on the base branch and on the change: a counter fails at 10% over the base, a timing at twice the base.
 
 A failing ingest (down, 10 s slow, 500, 429, 413, connection resets, garbage) changes neither the app's responses nor its latency; the tests prove each case.
 

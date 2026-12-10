@@ -65,14 +65,20 @@ Unknown options and wrong types are logged and ignored; nothing throws.
 | `sessionTimeoutMs`, `sessionMaxMs` | 30 min, 24 h | |
 | `autocapture` | `false` | `$autocapture` for clicks on links, buttons and form controls |
 | `filterBots` | `true` | Drop events from crawlers and automated browsers (errors stay) |
+| `botUserAgents` | `[]` | More user-agent substrings that count as a crawler |
+| `pageUrl` | | `(url) => url`: rewrites the page URL every record carries, after the SDK reduced it (query and fragment gone, token-like path segments as `*`) |
 | `sendDefaultPii` | `false` | For servers; the browser sends no cookies, bodies or headers either way |
-| `redactedKeys` | | Added to the built-in list of keys whose values become `[Filtered]` |
+| `redactedKeys` | | Words or patterns added to the built-in list of keys whose values become `[Filtered]` |
+| `redactValues` | | Literal values, of 8 bytes or more, that become `[Filtered]` wherever they appear. Credentials, card numbers and IBANs in any string are filtered without it, after the `before*` hooks and before a string is cut |
 | `ignoreErrors` | | Strings or patterns matched against type and message |
 | `beforeSend`, `beforeTrack`, `beforeBreadcrumb` | | Change a record, or return `null` to drop it |
 | `tracePropagationTargets` | your own origin | Where `traceparent` and `baggage` go |
 | `integrations`, `defaultIntegrations` | | Add integrations; `false` drops the defaults |
 | `flushAt`, `flushIntervalMs` | `20`, `5000` | When a send starts |
-| `maxQueueSize`, `requestTimeoutMs`, `shutdownTimeoutMs` | `1000`, `10000`, `2000` | |
+| `maxQueueSize`, `maxQueueBytes` | `1000`, 1 MiB | Records and bytes held, kept across reloads; the oldest events go first, errors last |
+| `maxBatchSize` | `100` | Records in one request; halved after a timeout, back after an accepted one |
+| `maxErrorsPerMinute` | `100` | Occurrences of one error shape sent a minute; the rest are counted |
+| `requestTimeoutMs`, `shutdownTimeoutMs` | `10000`, `2000` | |
 | `logger`, `transport` | the console, `fetch` | A `transport` takes every request, page exit included, which otherwise goes by `sendBeacon` |
 
 Replay (`replay({...})`): `sampleRate`, `onErrorSampleRate` (default 1: the last minute before an error), `minimumDurationMs` (5000), `maskAllText`, `blockSelector` (with `.tsl-block`), `maskSelector` (with `.tsl-mask`). Every input value is masked, always. Where text is masked, so are the words in its attributes (`aria-label`, `aria-description`, `title`, `alt`, `placeholder`, `value`, `data-*`), and a link (`href`, `src`, `srcset`, `action`) keeps only its origin. Inside an element with the class `tsl-unmask` text and attributes are recorded as they are, even with `maskAllText`: `maskAllText: true` with `tsl-unmask` on public pages records their words and masks the rest. A selector the browser cannot parse turns replay off with a warning, so masking never silently loses a rule.
@@ -140,15 +146,19 @@ Serve ingest from your own domain so ad blockers leave it alone, then `init({ ke
 
 `node scripts/bench-browser.mjs` in the repository, headless Chromium on an Apple M-series laptop, the script-tag build:
 
-| | |
-| --- | --- |
-| `track()` | 34 µs a call |
-| `captureException()` | 24 µs a call |
-| `console.log` with a 2,000-item object, breadcrumbs on | +213 µs a call (the object is read 3 levels deep and 200 characters a string) |
-| Send path | 10 µs of CPU a record (serialise, gzip, send) |
-| Queue at its cap | about 1 MB for 1,000 records of 1 KB |
+| | Measured | Budget |
+| --- | --- | --- |
+| `init`, at 4x CPU throttling | 8 to 13 ms | 5 ms |
+| `track()`, at 4x CPU throttling | 0.4 to 0.6 ms at p95, 110 µs mean (33 µs unthrottled) | 0.2 ms at p95 |
+| `captureException()`, at 4x CPU throttling | 230 µs | |
+| Added to an interaction by the default integrations (click, key, input, scroll), at 4x | 0.2 ms at p95 | 2 ms |
+| `console.log` with a 2,000-item object, breadcrumbs on | +11 µs a call unthrottled (the object is read 3 levels deep and 200 characters a string) | |
+| Queue at 1,000 records of 1 KiB | 1.0 MB | 2 MiB |
+| Requests for 1,000 events | 10 | |
+| `init` with errors, in an app, gzipped | 23.1 KiB | 22 KiB |
+| Script tag, gzipped | 24.7 KiB | 26 KiB |
 
-The bundle sizes are checked in CI: 18 KB gzipped for `init` with errors, 19 KB for the script tag, 25 KB more for replay, loaded only when a session is recorded.
+Replay is 26.6 KiB more, loaded only when a session is recorded, and web vitals 1.8 KiB. The budgets are the SDK specification's. Start-up, `track()` and the app bundle are over theirs today; the numbers are published as measured. On every pull request CI runs the same script on the base branch and on the change: a bundle that grows by more than 500 B fails unless the pull request carries the `bundle-growth` label, a counter fails at 10% over the base, a timing at twice the base. Input handlers read the time and the target only: a click's selector and text, and the scroll depth, are read after the next paint. Every batch also tells Tasalio what the SDK cost that page (`client_report.overhead`: start-up time, the queue's high-water mark, requests and bytes).
 
 ## Support
 
