@@ -2,6 +2,7 @@ import http from 'node:http';
 import { gunzipSync } from 'node:zlib';
 import { request as namedRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { format, inspect } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as sdk from '../src/index';
 import { expressErrorHandler } from '../src/express';
@@ -444,4 +445,26 @@ it('withHeartbeat never waits on its pings; flush sends them in order', async ()
   expect(performance.now() - t).toBeLessThan(200);
   await sdk.flush();
   expect(pings.filter((p) => p.startsWith('/v1/check-ins/'))).toEqual(['/v1/check-ins/tok/start', '/v1/check-ins/tok']);
+});
+
+it("console capture runs the app's console first, and a throwing inspect.custom never stops capture", async () => {
+  const real = console.log;
+  const printed: unknown[][] = [];
+  console.log = (...a: unknown[]) => {
+    printed.push(a);
+    format(...a);
+  };
+  try {
+    sdk.init({ key: 'tsl_sk_test', host: 'https://ingest.test', transport, processHandlers: false, contextLines: 0, captureConsole: true });
+    const bad = Object.assign(new Error('x'), { [inspect.custom]: () => { throw new Error('inspect'); } });
+    expect(() => console.log(bad)).toThrow('inspect');
+    expect(printed).toHaveLength(1);
+    console.log('after');
+    await sdk.flush();
+    const logs = sent.filter((s) => s.path === '/v1/logs').flatMap((s) => (s.body as { resourceLogs: { scopeLogs: { logRecords: { body: { stringValue: string } }[] }[] }[] }).resourceLogs[0]!.scopeLogs[0]!.logRecords);
+    expect(logs.map((l) => l.body.stringValue)).toContain('after');
+  } finally {
+    await sdk.getClient()?.close(0);
+    console.log = real;
+  }
 });

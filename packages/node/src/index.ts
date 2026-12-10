@@ -237,15 +237,23 @@ export const consoleIntegration = (): Integration => ({
       const original = console[method];
       originals[method] = original;
       console[method] = (...args: unknown[]) => {
-        if (!busy) {
-          busy = true;
-          const error = args.find((a) => a instanceof Error);
-          // As console prints it: objects scrubbed and bounded like any record, an Error with its stack.
-          const shaped = args.map((a) => (typeof a === 'object' && a !== null && !(a instanceof Error) ? clean({ a }, { redact: c.redact, depth: MAX_DEPTH + 1 })['a'] : a));
-          c.log_(level, formatWithOptions(FORMAT, ...shaped), error ? { exception: error } : undefined);
-          busy = false;
+        try {
+          return original.apply(console, args);
+        } finally {
+          if (!busy) {
+            busy = true;
+            try {
+              const error = args.find((a) => a instanceof Error);
+              // As console prints it: objects scrubbed and bounded like any record, an Error with its stack.
+              const shaped = args.map((a) => (typeof a === 'object' && a !== null && !(a instanceof Error) ? clean({ a }, { redact: c.redact, depth: MAX_DEPTH + 1 })['a'] : a));
+              c.log_(level, formatWithOptions(FORMAT, ...shaped), error ? { exception: error } : undefined);
+            } catch {
+              // a value the app's own inspect refuses is not logged
+            } finally {
+              busy = false;
+            }
+          }
         }
-        original.apply(console, args);
       };
     }
     return () => Object.assign(console, originals);
