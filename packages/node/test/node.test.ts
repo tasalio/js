@@ -486,3 +486,19 @@ it('the edge build does no I/O and starts no timer at init; it reads its config 
     delete (globalThis as { __tasalio_edge__?: unknown }).__tasalio_edge__;
   }
 });
+
+it('a context line cut at its limit never splits a character', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const file = join(mkdtempSync(join(tmpdir(), 'tsl-ctx-')), 'app.js');
+  const long = 'a'.repeat(255) + '😀'.repeat(10);
+  writeFileSync(file, `${long}\n${long}\n${long}`);
+  sdk.init({ key: 'tsl_sk_test', host: 'https://ingest.test', transport, processHandlers: false });
+  sdk.captureException(Object.assign(new Error('x'), { stack: `Error: x\n    at f (${file}:2:1)` }));
+  await sdk.flush();
+  const frame = (sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { exceptions: { stack: { pre_context: string[]; context_line: string; post_context: string[] }[] }[] }[])[0]!.exceptions[0]!.stack[0]!;
+  const lines = [...frame.pre_context, frame.context_line, ...frame.post_context];
+  expect(lines.map((l) => l.isWellFormed())).toEqual([true, true, true]);
+  expect(lines.map((l) => Buffer.byteLength(l))).toEqual([255, 255, 255]);
+});

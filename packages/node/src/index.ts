@@ -15,7 +15,7 @@ import type { Fetch } from '@tasalio/core/http';
 import { MAX_AGE_MS, MAX_DEPTH, MAX_STRING } from '@tasalio/core/limits';
 import type { Integration } from '@tasalio/core/options';
 import type { Scope } from '@tasalio/core/scope';
-import { now, str, within } from '@tasalio/core/util';
+import { cut, now, str, within } from '@tasalio/core/util';
 import { api, drain, flushIfServerless as flushAfter, ServerClient, waitUntil, wrapper, type ServerOptions } from './server';
 
 export type { ServerOptions as NodeOptions, SpanOptions, LogLevel, Handler, Wrap } from './server';
@@ -290,10 +290,10 @@ function sourceContext(c: ServerClient, lines: number): void {
         if (budget <= 0 || !f.in_app || !isAbsolute(f.file) || !SOURCE.test(f.file) || /\.min\./.test(f.file) || f.line < 1 || f.line > 10_000 || (f.col ?? 0) > 1000) continue;
         const src = read(f.file);
         if (!src || f.line > src.length) continue;
-        const cut = (s: string) => s.slice(0, 256);
-        f.pre_context = src.slice(Math.max(0, f.line - 1 - lines), f.line - 1).map(cut);
-        f.context_line = cut(src[f.line - 1] ?? '');
-        f.post_context = src.slice(f.line, f.line + lines).map(cut);
+        const fit = (s: string) => cut(s, 256);
+        f.pre_context = src.slice(Math.max(0, f.line - 1 - lines), f.line - 1).map(fit);
+        f.context_line = fit(src[f.line - 1] ?? '');
+        f.post_context = src.slice(f.line, f.line + lines).map(fit);
         budget--;
       }
   });
