@@ -293,7 +293,8 @@ describe('clicks (spec section 8)', () => {
     scrollTo(0, 1500);
     for (let i = 0; i < 20; i++) dispatchEvent(new Event('scroll'));
     expect(read).not.toHaveBeenCalled();
-    await tick(100);
+    // The next frame, then a task queued after the SDK's own: a busy engine paints later than any fixed wait.
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     expect(read).toHaveBeenCalledTimes(1);
     c.emit('hide');
     await sdk.flush();
