@@ -32,8 +32,8 @@ export function decide(status: number, body: unknown, retryAfter = 0, rateLimitC
     if (categories.length) d.categories = categories;
     return d;
   }
-  if (status < 500) return { action: 'drop', wait: 0, code };
-  return { action: 'retry', wait: status === 503 ? retryAfter || 10 : retryAfter, code };
+  if (status < 500 && status !== 408) return { action: 'drop', wait: 0, code };
+  return { action: 'retry', wait: status === 503 || status === 408 ? retryAfter || 10 : retryAfter, code };
 }
 
 /** A hold covers the endpoint's own categories, narrowed (never widened) by the server's list. */

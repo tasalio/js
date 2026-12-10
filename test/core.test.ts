@@ -42,6 +42,11 @@ describe('responses.json', () => {
   }
 });
 
+it('408 is retried like 503, not dropped', () => {
+  expect(decide(408, null, 0)).toMatchObject({ action: 'retry', wait: 10 });
+  expect(decide(408, null, 30)).toMatchObject({ action: 'retry', wait: 30 });
+});
+
 describe('privacy.json', () => {
   const reduce: Record<string, (s: string) => string> = { path: reducePath, url: reduceUrl };
   const skipped: Record<string, string> = node.skipped;
