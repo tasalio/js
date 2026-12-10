@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const node = vi.hoisted(() => {
   const scope = { user: 'u1', device: 'd1', session: 's1', route: undefined as string | undefined };
-  const client = { d: {}, o: { key: 'tsl_sk_x', host: 'https://in.example', service: 'shop' }, als: { getStore: vi.fn(() => undefined as unknown) }, ignorePath: undefined as undefined | ((p: string) => boolean), scope: () => scope, fresh: () => scope, adopt: vi.fn(), withScope: vi.fn((fn: (s: typeof scope) => void, s = scope) => fn(s)) };
+  const client = { d: {}, o: { key: 'tsl_sk_x', host: 'https://in.example', service: 'shop' }, als: { getStore: vi.fn(() => undefined as unknown) }, ignorePath: undefined as undefined | ((p: string) => boolean), scope: () => scope, fresh: () => scope, adopt: vi.fn(), withScope: vi.fn((fn: (s: typeof scope) => void, s = scope) => fn(s)), redactExporter: vi.fn((e: unknown) => ({ redacted: e })) };
   return { VERSION: '1.2.3', scope, client, init: vi.fn(() => client), getClient: vi.fn(() => client), captureException: vi.fn(), flushIfServerless: vi.fn(async () => {}) };
 });
 vi.mock('@tasalio/node', () => node);
@@ -161,13 +161,13 @@ describe('register', () => {
     expect([node.client.ignorePath!('/t/v1/batch'), node.client.ignorePath!('/top')]).toEqual([true, false]);
   });
 
-  it('on @vercel/otel, exports Next spans to Tasalio with our own tracer off', async () => {
+  it('on @vercel/otel, exports Next spans to Tasalio through redactedKeys, with our own tracer off', async () => {
     vi.stubEnv('NEXT_RUNTIME', 'edge');
     await registerOtel({ release: 'r' });
     expect(node.init).toHaveBeenCalledWith({ release: 'r', traces: false });
-    const config = otel.registerOTel.mock.calls[0]![0] as { serviceName: string; traceExporter: { config: unknown }; spanProcessors: [string, { onStart(s: unknown): void }] };
+    const config = otel.registerOTel.mock.calls[0]![0] as { serviceName: string; traceExporter: { redacted: { config: unknown } }; spanProcessors: [string, { onStart(s: unknown): void }] };
     expect(config.serviceName).toBe('shop');
-    expect(config.traceExporter.config).toEqual({ url: 'https://in.example/v1/traces', headers: { Authorization: 'Bearer tsl_sk_x', 'User-Agent': 'tasalio-nextjs/1.2.3' } });
+    expect(config.traceExporter.redacted.config).toEqual({ url: 'https://in.example/v1/traces', headers: { Authorization: 'Bearer tsl_sk_x', 'User-Agent': 'tasalio-nextjs/1.2.3' } });
     const span = { setAttributes: vi.fn() };
     config.spanProcessors[1].onStart(span);
     expect(span.setAttributes).toHaveBeenCalledWith({ 'user.id': 'u1', 'device.id': 'd1', 'tasalio.device_id': 'd1', 'session.id': 's1' });

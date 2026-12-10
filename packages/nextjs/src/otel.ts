@@ -33,7 +33,7 @@ export async function register(options: NodeOptions = {}): Promise<void> {
   if (!c.d) return;
   registerOTel({
     serviceName: c.o.service || undefined,
-    traceExporter: new OTLPHttpJsonTraceExporter(tasalioExporter({ key: c.o.key, host: c.o.host })),
+    traceExporter: c.redactExporter(new OTLPHttpJsonTraceExporter(tasalioExporter({ key: c.o.key, host: c.o.host }))),
     spanProcessors: ['auto', identity(() => sdk.getClient()?.scope()) as never],
   });
 }

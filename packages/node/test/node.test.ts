@@ -502,3 +502,29 @@ it('a context line cut at its limit never splits a character', async () => {
   expect(lines.map((l) => l.isWellFormed())).toEqual([true, true, true]);
   expect(lines.map((l) => Buffer.byteLength(l))).toEqual([255, 255, 255]);
 });
+
+it("spans through the OpenTelemetry exporter go through redactedKeys, keeping the span's own user.id, session.id and device.id", async () => {
+  const bodies: string[] = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (b: Buffer) => chunks.push(b)).on('end', () => {
+      const raw = Buffer.concat(chunks);
+      if (req.url === '/v1/traces') bodies.push((req.headers['content-encoding'] === 'gzip' ? gunzipSync(raw) : raw).toString());
+      res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const { createRequire } = await import('node:module');
+  const api = createRequire(createRequire(import.meta.url).resolve('@opentelemetry/sdk-node'))('@opentelemetry/api') as typeof import('@opentelemetry/api');
+  sdk.init({ key: 'tsl_sk_test', host: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, transport, processHandlers: false, contextLines: 0, traces: false, redactedKeys: ['internal_code'] });
+  const { register } = await import('../src/otel');
+  const otel = await register({ instrumentations: [] });
+  try {
+    api.trace.getTracer('t').startSpan('job', { attributes: { 'user.id': 'u1', 'session.id': 's1', 'device.id': 'd1', api_token: 't', internal_code: 'c', route: '/a' } }).end();
+  } finally {
+    await otel.shutdown();
+    server.close();
+  }
+  const span = JSON.parse(bodies[0]!).resourceSpans[0].scopeSpans[0].spans[0] as { attributes: { key: string; value: { stringValue: string } }[] };
+  expect(Object.fromEntries(span.attributes.map((a) => [a.key, a.value.stringValue]))).toEqual({ 'user.id': 'u1', 'session.id': 's1', 'device.id': 'd1', api_token: '[Filtered]', internal_code: '[Filtered]', route: '/a' });
+});

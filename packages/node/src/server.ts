@@ -3,7 +3,7 @@ import { remoteConfig } from '@tasalio/core/config';
 import type { Category, Reply, Route } from '@tasalio/core/dispatcher';
 import { capture, captureMessage as coreMessage, installNoise, type Hint } from '@tasalio/core/errors';
 import { gzip, post, type Fetch } from '@tasalio/core/http';
-import { reducePath, reduceUrl } from '@tasalio/core/normalize';
+import { FILTERED, reducePath, reduceUrl, sensitive } from '@tasalio/core/normalize';
 import type { CommonOptions, Integration } from '@tasalio/core/options';
 import { addBreadcrumb, fork, handle, newScope, newTrace, register, setContext, setTag, setTags, setUser, unregister, type Scope, type ScopeHandle, type Trace } from '@tasalio/core/scope';
 import { baggage, fromHeaders, propagates, sample, traceparent } from '@tasalio/core/trace';
@@ -69,6 +69,15 @@ const value = (v: unknown): Value =>
   typeof v === 'boolean' ? { boolValue: v } : typeof v === 'number' ? (Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v }) : { stringValue: cut(typeof v === 'string' ? v : JSON.stringify(v) ?? '', 2048) };
 const attrs = (m: Props) => Object.entries(m).filter(([, v]) => v !== undefined && v !== null).slice(0, 128).map(([key, v]) => ({ key, value: value(v) }));
 const nanos = (ms: number) => `${Math.round(ms * 1000)}000`;
+
+const OWN_IDS = ['user.id', 'device.id', 'tasalio.device_id', 'session.id'];
+
+/** What OpenTelemetry's span and log exporters have in common. */
+export interface Exporter {
+  export(records: Array<{ attributes?: Props }>, done: (result: unknown) => void): void;
+  shutdown(): Promise<void>;
+  forceFlush?(): Promise<void>;
+}
 
 export interface SpanOptions {
   kind?: 1 | 2 | 3 | 4 | 5;
@@ -250,6 +259,22 @@ export class ServerClient extends Core {
       };
       this.submit('log', record, this.o['beforeSendLog']);
     });
+  }
+
+  /**
+   * An OpenTelemetry span or log exporter whose records' attributes go through `redactedKeys`, their own
+   * user, device and session ids kept. Records are copied, never changed.
+   */
+  redactExporter<E extends Exporter>(exporter: E): Pick<E, keyof Exporter> {
+    const redact = <R extends { attributes?: Props }>(r: R): R => {
+      const a = r.attributes;
+      if (!a || !Object.keys(a).some((k) => !OWN_IDS.includes(k) && sensitive(k, this.redact))) return r;
+      const attributes = Object.fromEntries(Object.entries(a).map(([k, v]) => [k, !OWN_IDS.includes(k) && sensitive(k, this.redact) ? FILTERED : v]));
+      // The record's own methods and getters still answer, through the original.
+      return Object.create(r, { attributes: { value: attributes, enumerable: true } }) as R;
+    };
+    const wrapped: Exporter = { export: (records, done) => exporter.export(records.map(redact), done), shutdown: () => exporter.shutdown(), forceFlush: async () => exporter.forceFlush?.() };
+    return wrapped as Pick<E, keyof Exporter>;
   }
 
   /** Attributes through `redactedKeys`, except the ids that link the record to its user, device and session. */

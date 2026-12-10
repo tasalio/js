@@ -49,8 +49,8 @@ export async function register(options: NodeOptions & { instrumentations?: unkno
   const { BatchSpanProcessor } = await import('@opentelemetry/sdk-trace');
   const sdk = new NodeSDK({
     serviceName: c.o.service || undefined,
-    spanProcessors: [identityProcessor as never, new BatchSpanProcessor({ exporter: new OTLPTraceExporter(config.traces) })],
-    logRecordProcessors: [new logs.BatchLogRecordProcessor({ exporter: new OTLPLogExporter(config.logs) })],
+    spanProcessors: [identityProcessor as never, new BatchSpanProcessor({ exporter: c.redactExporter(new OTLPTraceExporter(config.traces)) })],
+    logRecordProcessors: [new logs.BatchLogRecordProcessor({ exporter: c.redactExporter(new OTLPLogExporter(config.logs)) })],
     instrumentations: (instrumentations ?? [auto!.getNodeAutoInstrumentations({ '@opentelemetry/instrumentation-fs': { enabled: false } })]) as never,
   });
   sdk.start();
