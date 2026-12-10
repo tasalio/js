@@ -156,6 +156,18 @@ describe('dispatcher', () => {
     expect(d.routes[0]!.q).toHaveLength(1);
   });
 
+  it('a log flood fills only the log queue: events, identifies and errors stay', () => {
+    const d = make(async () => reply(202), { maxQueueSize: 10 });
+    d.maxBytes = 10_000;
+    d.routes.push({ path: '/v1/logs', cats: ['log'], max: 1000, q: [] });
+    d.push('event', event());
+    d.push('identify', event());
+    d.push('error', event());
+    for (let i = 0; i < 100; i++) d.push('log', event(200));
+    expect(d.routes.map((r) => r.q.length)).toEqual([1, 2, 10]);
+    expect(d.routes[2]!.q.reduce((n, e) => n + e.n, 0)).toBeLessThanOrEqual(10_000);
+  });
+
   it('coming online lifts its own backoff, not a 429 hold', async () => {
     let status = 429;
     const d = make(async () => reply(status, { retryAfter: 600 }));

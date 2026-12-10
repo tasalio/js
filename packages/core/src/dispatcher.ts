@@ -50,6 +50,7 @@ export interface DispatcherOptions {
 }
 
 const EVICT: readonly Category[] = ['event', 'identify', 'log', 'span', 'error'];
+const TELEMETRY: readonly Category[] = ['log', 'span'];
 
 export class Dispatcher {
   readonly routes: Route[] = [
@@ -72,7 +73,7 @@ export class Dispatcher {
   serial = true;
   /** Background sends. Off where each request flushes through `waitUntil`: workerd refuses I/O from a timer outside its request. */
   timers = true;
-  /** Bytes the queue may hold; the oldest records go first, as with `maxQueueSize`. */
+  /** Bytes the queue may hold, logs and spans counted apart; the oldest records go first, as with `maxQueueSize`. */
   maxBytes = Infinity;
   private billingSaid = false;
   stopped = false;
@@ -97,8 +98,14 @@ export class Dispatcher {
     const r = this.route(c);
     if (this.stopped || !r) return false;
     r.q.push({ c, s, n: bytes(s), tries: 0 });
-    while (this.size > this.o.maxQueueSize || (this.maxBytes < Infinity && this.bytes > this.maxBytes)) {
-      const victim = EVICT.map((cat) => this.route(cat)?.q.find((e) => e.c === cat && !this.inflight.has(e))).find(Boolean);
+    // Logs and spans fill their own room, so a logging loop never pushes out events, identifies or errors.
+    const pool = EVICT.filter((x) => TELEMETRY.includes(x) === TELEMETRY.includes(c));
+    const over = () => {
+      const held = this.routes.flatMap((q) => q.q).filter((e) => pool.includes(e.c));
+      return held.length > this.o.maxQueueSize || (this.maxBytes < Infinity && held.reduce((n, e) => n + e.n, 0) > this.maxBytes);
+    };
+    while (over()) {
+      const victim = pool.map((cat) => this.route(cat)?.q.find((e) => e.c === cat && !this.inflight.has(e))).find(Boolean);
       if (!victim) break;
       this.remove([victim]);
       this.count('queue_overflow', victim.c);
