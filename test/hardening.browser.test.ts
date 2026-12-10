@@ -402,3 +402,20 @@ it("a page adopts only its own project's persisted queue, never another project'
   expect(ingest.wire.map((w) => w.value['name'])).toEqual(['mine']);
   expect([localStorage.getItem('tsl_q_zzzzzzzz_aaaaaaaa'), localStorage.getItem('tsl_q_bbbbbbbb')]).toEqual([theirs, theirs]);
 });
+
+it("replay rethrows what the page's own calls to the natives it patches throw", async () => {
+  const style = document.createElement('style');
+  document.head.append(style);
+  start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+  await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
+  await tick(50);
+  const sheet = style.sheet!;
+  try {
+    expect(() => (sheet.insertRule as (...a: unknown[]) => number)()).toThrow(TypeError);
+    expect(() => sheet.insertRule('}', 0)).toThrow(DOMException);
+    expect(() => (CSSStyleSheet.prototype.deleteRule as (i: number) => void).call({}, 0)).toThrow(TypeError);
+    expect(sheet.insertRule('p { color: red }', 0)).toBe(0);
+  } finally {
+    style.remove();
+  }
+});

@@ -47,6 +47,36 @@ const ss = {
   },
 };
 
+// rrweb runs the page's calls to these inside its error handler, with its own code. Wrapped first, what the
+// natives throw is known to be the page's and goes back to it. The wrappers stay for the page's life.
+const thrown = new WeakSet<object>();
+let marked = false;
+const markNatives = () => {
+  if (marked) return;
+  marked = true;
+  const W = window as unknown as Record<string, { prototype: Record<string, unknown> } | undefined>;
+  for (const [type, names] of [['CSSStyleSheet', 'insertRule deleteRule replace replaceSync'], ['CSSGroupingRule', 'insertRule deleteRule'], ['CSSStyleDeclaration', 'setProperty removeProperty']] as const) {
+    const proto = W[type]?.prototype;
+    for (const name of names.split(' ')) {
+      const native = proto?.[name];
+      if (typeof native !== 'function') continue;
+      try {
+        proto![name] = function (this: unknown) {
+          try {
+            // eslint-disable-next-line prefer-rest-params
+            return native.apply(this, arguments);
+          } catch (error) {
+            if (typeof error === 'object' && error) thrown.add(error);
+            throw error;
+          }
+        };
+      } catch {
+        // a frozen prototype: rrweb cannot patch it either
+      }
+    }
+  }
+};
+
 /** Records with rrweb and sends a segment every 5 seconds or at 1 MiB (api.md section 19). Returns the stop. */
 export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): () => void {
   const session = c.actor().session_id!;
@@ -207,6 +237,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
 
   const start = () => {
     halt();
+    markNatives();
     const t0 = performance.now();
     stopRecording = c.guard('replay', () =>
       rrweb<Event>({
@@ -221,7 +252,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
         inlineStylesheet: !slow,
         sampling: { mousemove: 50, scroll: 150, input: 'last' },
         // rrweb's own failures stay inside it; the page's own (a CSS rule its insertRule refuses) reach the page.
-        errorHandler: (error) => !(error instanceof DOMException),
+        errorHandler: (error) => !(typeof error === 'object' && error && thrown.has(error)),
       }),
     ) as (() => void) | undefined;
     if (!stopRecording) return stop('rrweb did not start');
