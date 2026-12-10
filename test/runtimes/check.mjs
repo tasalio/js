@@ -57,6 +57,6 @@ app = await serve(edge.withTasalio(options, handler));
 await get(`${app.url}/boom`, 'e');
 await Promise.all(later);
 await app.stop();
-check(later.length === 1, '@tasalio/node/edge flushes through Supabase EdgeRuntime.waitUntil');
+check(later.length === 2, '@tasalio/node/edge reads config and flushes through Supabase EdgeRuntime.waitUntil');
 check(errors().length === 1 && errors()[0].device_id === 'device-e', 'the edge error reached ingest before the platform froze');
 process.exit(0);
