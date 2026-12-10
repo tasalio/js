@@ -135,7 +135,7 @@ it('records unsent at exit wait in a file of their own process, and the next sta
   expect(readdirSync(join(dir, 'spool'))).toEqual([]);
 });
 
-it('on Workers the package resolves to the edge build, and the Hono middleware starts it from the env binding', async () => {
+it('on Workers the package resolves to the edge build, and the Hono middleware starts it from the env binding, reading config and flushing through waitUntil', async () => {
   got.length = 0;
   const r = await run(
     `import { Hono } from 'hono';
@@ -149,6 +149,6 @@ await Promise.all(later);
 console.log(res.status, later.length, typeof sdk.wrapHandler, sdk.getClient()?.lib);`,
     { sdk: false, conditions: 'workerd' },
   );
-  expect(r.out.trim()).toBe('500 1 undefined tasalio-node');
+  expect(r.out.trim()).toBe('500 2 undefined tasalio-node');
   expect(got).toEqual(expect.arrayContaining(['/v1/errors', '/v1/traces']));
 }, 20_000);
