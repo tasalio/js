@@ -86,7 +86,8 @@ export const replay = (options: ReplayOptions = {}): Integration => ({
       const buffered = fnv(`${session}:replay-error`) < settings.errorRate || settings.triggers.length > 0;
       if (!sampled && !buffered && !sessionStorage.getItem('tsl_replay')) return;
       const { record } = await import('./recorder');
-      if (!ended && !stop) stop = c.guard('replay', () => record(c, settings, sampled));
+      // Once the session rotates or resets, the next one is sampled afresh.
+      if (!ended && !stop) stop = c.guard('replay', () => record(c, settings, sampled, () => ((stop = undefined), start())));
     };
     const start = () => void begin().catch((e) => c.log.debug(`replay did not start: ${String(e)}`));
     const off = c.on('consent', (v) => {

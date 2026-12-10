@@ -78,8 +78,9 @@ const markNatives = () => {
 };
 
 /** Records with rrweb and sends a segment every 5 seconds or at 1 MiB (api.md section 19). Returns the stop. */
-export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): () => void {
-  const session = c.actor().session_id!;
+export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, ended: () => void): () => void {
+  let who = c.actor();
+  const session = who.session_id!;
   const saved = ss.get(STATE);
   // A duplicated tab copies sessionStorage; only the tab that wrote the state resumes it.
   const resumed = saved?.['s'] === session && saved['tab'] === c.tab;
@@ -194,6 +195,13 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
       drop();
       return sending;
     }
+    if (ids.session_id !== session) return end('the session ended');
+    who = ids;
+    return send(force);
+  };
+
+  /** A segment of what is buffered, under the ids last seen in this session. */
+  const send = (force: boolean): Promise<void> => {
     const first = at(lines[0]!);
     const last = at(lines[lines.length - 1]!);
     if (seq === 0 && !force && Date.now() - started < o.minimumMs) return sending;
@@ -201,8 +209,8 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
       replay_id: id,
       seq,
       session_id: session,
-      device_id: ids.device_id,
-      user_id: ids.user_id,
+      device_id: who.device_id,
+      user_id: who.user_id,
       replay_started_at: started,
       started_at: first,
       ended_at: Math.max(first, last),
@@ -221,18 +229,37 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
     sending = sending.then(async () => {
       const zipped = await gzip(text);
       if (!zipped) return void c.log.debug('replay: a segment could not be compressed and was dropped');
-      const body = new Blob([JSON.stringify(meta), '\n', zipped], { type: 'text/plain' });
-      for (let tries = 0; tries < 3; tries++) {
-        if (document.visibilityState === 'hidden' && c.beacon('/v1/replay', body)) break;
-        const status = await c.fetch(`${c.o.host}/v1/replay`, { method: 'POST', body, headers: c.auth(), credentials: 'omit', redirect: 'manual' }).then((r) => r.status, () => 0);
-        if (status === 403 || status === 409 || status === 429) return stop(`the server answered ${status}`);
-        if (status !== 503 && status !== 0) break;
-        await new Promise((r) => setTimeout(r, 1000 * 2 ** tries));
-      }
-      unsent = Math.max(0, unsent - size);
+      await deliver(new Blob([JSON.stringify(meta), '\n', zipped], { type: 'text/plain' }), size);
     }).catch(() => undefined);
-    if (ids.session_id !== session) void sending.then(() => stop('the session ended'));
     return sending;
+  };
+
+  const deliver = async (body: Blob, weight: number): Promise<void> => {
+    if (!c.identified) return;
+    for (let tries = 0; tries < 3; tries++) {
+      if (document.visibilityState === 'hidden' && c.beacon('/v1/replay', body)) break;
+      const status = await c.fetch(`${c.o.host}/v1/replay`, { method: 'POST', body, headers: c.auth(), credentials: 'omit', redirect: 'manual' }).then((r) => r.status, () => 0);
+      if (status === 403 || status === 409 || status === 429) return stop(`the server answered ${status}`);
+      // Offline, a segment waits for the network; its bytes still count towards the 20 MiB that stops recording.
+      if (status === 0 && !c.online()) {
+        if (held.push([body, weight]) === 1) addEventListener('online', () => held.splice(0).forEach(([b, w]) => (sending = sending.then(() => deliver(b, w)).catch(() => undefined))), { once: true });
+        return;
+      }
+      if (status !== 503 && status !== 0) break;
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** tries));
+    }
+    unsent = Math.max(0, unsent - weight);
+  };
+  const held: Array<[Blob, number]> = [];
+
+  /** The session is over (rotated, or reset): its tail goes under its own ids, and the next session may record. */
+  const end = (why: string): Promise<void> => {
+    const tail = mode === 'session' && lines.length ? send(false) : sending;
+    ss.set(PARKED, undefined);
+    stop(why);
+    ss.set(STATE, undefined);
+    ended();
+    return tail;
   };
 
   const start = () => {
@@ -273,7 +300,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
   const stop = (why: string) => {
     c.log.debug(`replay stopped: ${why}`);
     mode = null;
-    c.replayId = undefined;
+    if (c.replayId === id) c.replayId = undefined;
     halt();
     clear();
     offs.splice(0).forEach((f) => f());
@@ -319,6 +346,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
     c.on('flush', (also) => (also as Promise<void>[] | undefined)?.push(flush())),
     c.on('capture', (r) => {
       const rec = r as Props;
+      if (rec['session_id'] && rec['session_id'] !== session) return void end('the session ended');
       if (!mode || ((rec['mechanism'] as Props)?.['synthetic'] && mode === 'buffer') || !errorAllowed) return;
       rec['replay_id'] = id;
       n.errors++;
@@ -327,6 +355,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
       if (mode === 'buffer') convert();
     }),
     c.on('event', (r) => {
+      if ((r as Props)['session_id'] && (r as Props)['session_id'] !== session) return void end('the session ended');
       const name = String((r as Props)['name']);
       if (name === '$rageclick' || name === '$deadclick') {
         n[name === '$rageclick' ? 'rage_clicks' : 'dead_clicks']++;
@@ -348,7 +377,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean): (
       if ((cat === 'console' && !o.console) || (cat === 'fetch' && !o.network)) return;
       custom('tsl.crumb', b as Props);
     }),
-    c.on('reset', () => stop('reset')),
+    c.on('reset', () => void end('reset')),
   );
   return () => {
     void flush();

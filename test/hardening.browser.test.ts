@@ -419,3 +419,71 @@ it("replay rethrows what the page's own calls to the natives it patches throw", 
     style.remove();
   }
 });
+
+const segments = (ingest: Ingest) => ingest.wire.filter((w) => w.endpoint === '/v1/replay').map((w) => w.value);
+
+it('replay goes on after reset(): the tail under the old ids, then a new replay from its first segment', async () => {
+  document.body.innerHTML = '<p>page</p>';
+  const { c, ingest } = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+  sdk.identify('u1');
+  await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
+  const first = sdk.getReplayId();
+  const old = c.actor();
+  await tick(50);
+  document.body.append('tail');
+  await tick(50);
+  sdk.reset();
+  await vi.waitFor(() => expect(sdk.getReplayId()).toSatisfy((id) => !!id && id !== first));
+  await tick(50);
+  await sdk.flush();
+  const before = segments(ingest).filter((s) => s['replay_id'] === first);
+  expect(before.length).toBeGreaterThan(0);
+  for (const s of before) expect(s).toMatchObject({ user_id: 'u1', device_id: old.device_id, session_id: old.session_id });
+  const after = segments(ingest).filter((s) => s['replay_id'] === sdk.getReplayId());
+  expect(after[0]).toMatchObject({ seq: 0 });
+  expect([after[0]!['user_id'], after[0]!['device_id'] === old.device_id, after[0]!['session_id'] === old.session_id]).toEqual([undefined, false, false]);
+  document.body.innerHTML = '';
+});
+
+it('replay goes on when the session rotates: the tail under the old session, then a new replay', async () => {
+  document.body.innerHTML = '<p>page</p>';
+  const { c, ingest } = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+  await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
+  const first = sdk.getReplayId();
+  const old = c.actor().session_id;
+  await tick(50);
+  document.body.append('tail');
+  await tick(50);
+  // What another tab leaves when it starts the next session.
+  const next = crypto.randomUUID();
+  const t = Date.now();
+  document.cookie = `tsl_ses=${next}.${t}.${t}; Path=/`;
+  localStorage.setItem('tsl_ses', `${next}.${t}.${t}`);
+  sdk.track('after');
+  await vi.waitFor(() => expect(sdk.getReplayId()).toSatisfy((id) => !!id && id !== first));
+  await tick(50);
+  await sdk.flush();
+  expect(segments(ingest).filter((s) => s['replay_id'] === first).every((s) => s['session_id'] === old)).toBe(true);
+  expect(segments(ingest).filter((s) => s['replay_id'] === first).length).toBeGreaterThan(0);
+  expect(segments(ingest).find((s) => s['replay_id'] === sdk.getReplayId())).toMatchObject({ seq: 0, session_id: next });
+  document.body.innerHTML = '';
+});
+
+it('replay holds segments while offline and sends them once back online', async () => {
+  document.body.innerHTML = '<p>page</p>';
+  const ingest = new Ingest();
+  const onLine = vi.spyOn(Navigator.prototype, 'onLine', 'get').mockReturnValue(false);
+  const transport = (url: string, init: RequestInit) => (url.includes('/v1/replay') && !navigator.onLine ? Promise.reject(new TypeError('Failed to fetch')) : ingest.transport(url, init));
+  try {
+    start({ transport, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+    await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
+    await tick(50);
+    await sdk.flush();
+    expect(segments(ingest)).toHaveLength(0);
+  } finally {
+    onLine.mockRestore();
+  }
+  dispatchEvent(new Event('online'));
+  await vi.waitFor(() => expect(segments(ingest).map((s) => s['seq'])).toEqual([0]));
+  document.body.innerHTML = '';
+});
