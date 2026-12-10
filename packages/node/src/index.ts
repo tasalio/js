@@ -394,6 +394,7 @@ const held = <T>(p: Promise<T>): Promise<T> => {
 function create(options: Options | undefined, defaults: Integration[]): ServerClient {
   const c = new NodeClient(options, new AsyncLocalStorage<Scope>(), defaults, 'tasalio-node', NODE ? { fetch: nodeFetch(), zip } : { zip });
   if (!c.d) return c;
+  void c.configure();
   const lines = c.o['contextLines'];
   if (lines !== 0) sourceContext(c, typeof lines === 'number' ? lines : 5);
   if (typeof c.o['spool'] === 'string') spool(c, c.o['spool']);

@@ -3,7 +3,7 @@ import { gunzipSync } from 'node:zlib';
 import { request as namedRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { format, inspect } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as sdk from '../src/index';
 import { expressErrorHandler } from '../src/express';
 import { waitUntil, withEnv, wrapFetch } from '../src/server';
@@ -466,5 +466,23 @@ it("console capture runs the app's console first, and a throwing inspect.custom 
   } finally {
     await sdk.getClient()?.close(0);
     console.log = real;
+  }
+});
+
+it('the edge build does no I/O and starts no timer at init; it reads its config inside the first request', async () => {
+  const edge = await import('../src/edge');
+  const paths: string[] = [];
+  const timers = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    const c = edge.init({ key: 'tsl_sk_test', host: 'https://ingest.test', transport: async (url: string) => (paths.push(new URL(url).pathname), new Response('{}')) });
+    expect([paths, timers.mock.calls.length]).toEqual([[], 0]);
+    timers.mockRestore();
+    await edge.withTasalio(async () => new Response('ok'))(new Request('https://w.test/'));
+    await c.ready;
+    expect(paths).toContain('/v1/config');
+  } finally {
+    timers.mockRestore();
+    await edge.close(0);
+    delete (globalThis as { __tasalio_edge__?: unknown }).__tasalio_edge__;
   }
 });

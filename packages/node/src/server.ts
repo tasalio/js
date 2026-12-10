@@ -95,6 +95,7 @@ export class ServerClient extends Core {
   ignorePath?: (path: string) => boolean;
   private spans = new Map<string, number>();
   private pings: Promise<unknown> = Promise.resolve();
+  private configured = false;
 
   constructor(
     options: unknown,
@@ -149,8 +150,14 @@ export class ServerClient extends Core {
     if (this.o.logs) d.routes.push(otlp('/v1/logs', 'resourceLogs', 'scopeLogs', 'logRecords', 'rejectedLogRecords'));
     if (this.o.traces) d.routes.push(otlp('/v1/traces', 'resourceSpans', 'scopeSpans', 'spans', 'rejectedSpans'));
     this.on('flush', (also) => (also as Promise<unknown>[] | undefined)?.push(this.pings));
-    this.ready = remoteConfig(this, async (url) => this.fetch(url, { headers: { Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` } })).then(() => undefined);
     this.start(defaults);
+  }
+
+  /** Reads `/v1/config` once, in the background. A Worker may do I/O only inside a request, so the edge build calls this from one. */
+  configure(): Promise<void> | undefined {
+    if (this.configured || !this.d) return undefined;
+    this.configured = true;
+    return (this.ready = remoteConfig(this, async (url) => this.fetch(url, { headers: { Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` } })).then(() => undefined));
   }
 
   scope(): Scope {
@@ -509,6 +516,8 @@ export function wrapFetch<H extends Handler>(client: (rest: unknown[]) => Server
     const c = client(rest);
     // Already inside a request the http integration opened: one scope and one span per request.
     if (!c?.d || c.als?.getStore()) return handler(request, ...rest);
+    const config = c.configure();
+    if (config) waitUntil(rest)?.(config);
     return c.request({ method: request.method, url: request.url, headers: (n) => request.headers.get(n) }, async (finish) => {
       let res: Response;
       try {
