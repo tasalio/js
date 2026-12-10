@@ -1,6 +1,6 @@
 {
   "name": "@tasalio/node",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Tasalio for Node.js, Bun, Deno and edge runtimes: errors, events, logs, traces and heartbeats.",
   "keywords": [
     "tasalio",
