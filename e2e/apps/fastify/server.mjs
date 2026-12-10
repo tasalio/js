@@ -15,7 +15,7 @@ app.post('/orders/:id/pay', async () => {
   throw new Error('payment declined');
 });
 app.get('/cron', async () => {
-  await checkIn('tok_fastify', 'ok');
+  await checkIn('fastify-sync', 'ok', { monitor: { schedule: '0 3 * * *' } });
   return { ok: true };
 });
 await app.listen({ port: Number(process.env.PORT) });

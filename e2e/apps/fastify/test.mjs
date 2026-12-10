@@ -26,7 +26,7 @@ try {
   const log = await find('/v1/logs', (l) => l.body.stringValue === 'loading order', 'the log');
   assert.equal(log.traceId, trace);
   assert.equal(log.attrs['tasalio.device_id'], 'dev-1');
-  await find('/v1/check-ins/tok_fastify', () => true, 'the heartbeat');
+  await find('/v1/check-ins', (r) => r.body.handle === 'fastify-sync' && r.body.monitor.schedule === '0 3 * * *', 'the heartbeat by its handle');
   console.log('fastify: route-named spans, error, event, log and heartbeat on the incoming trace');
 } finally {
   stop(server);

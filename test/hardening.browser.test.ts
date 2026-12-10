@@ -614,3 +614,21 @@ it('a second recorder on the page warns and records nothing; it may start once t
   warn.mockRestore();
   expect(replays(other).length).toBeGreaterThan(0);
 });
+
+it('someone who touched the first page of a recording is still there on the next: segment 0 goes without a second touch', async () => {
+  const replays = (ingest: Ingest) => ingest.requests.filter((r) => r.path === '/v1/replay');
+  const first = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 400 })] });
+  await tick(50);
+  touch();
+  await tick(30);
+  dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+  await first.c.close(0);
+  delete (globalThis as { __tasalio__?: unknown }).__tasalio__;
+  expect(replays(first.ingest)).toHaveLength(0);
+
+  const second = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 400 })] });
+  await tick(500);
+  await sdk.flush();
+  expect(replays(second.ingest).length).toBeGreaterThan(0);
+  document.body.innerHTML = '';
+});

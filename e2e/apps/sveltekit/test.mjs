@@ -1,6 +1,6 @@
 // SvelteKit on adapter-node: hooks.server and hooks.client, page views by route id, and the page's trace on the server error.
 import { chromium } from 'playwright';
-import { assert, find, freePort, INGEST, run, start, stop } from '../../lib.mjs';
+import { assert, find, freePort, INGEST, run, start, stop, VISITOR } from '../../lib.mjs';
 
 const env = { INGEST, VITE_INGEST: INGEST, TASALIO_KEY: 'tsl_sk_e2e' };
 await run('npx', ['vite', 'build', '--logLevel', 'warn'], { env });
@@ -8,7 +8,7 @@ const port = await freePort();
 const server = await start('node', ['build'], { env: { ...env, PORT: String(port), ORIGIN: `http://localhost:${port}` }, ready: /Listening/ });
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage(VISITOR);
   await page.goto(`http://localhost:${port}/`);
   await page.click('#buy');
   await page.waitForSelector('#status:text("500")');

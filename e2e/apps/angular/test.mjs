@@ -1,14 +1,14 @@
 // Angular with provideTasalio: page views by route template on router navigations, an event, and a
 // component error through Angular's ErrorHandler.
 import { chromium } from 'playwright';
-import { assert, find, freePort, INGEST, run, start, stop } from '../../lib.mjs';
+import { assert, find, freePort, INGEST, run, start, stop, VISITOR } from '../../lib.mjs';
 
 await run('npx', ['ng', 'build', '--define', `INGEST=${JSON.stringify(INGEST)}`], { env: { NG_CLI_ANALYTICS: 'false' } });
 const port = await freePort();
 const server = await start('node', ['serve.mjs'], { env: { PORT: String(port) } });
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage(VISITOR);
   await page.goto(`http://localhost:${port}/`);
   await page.click('#user');
   await page.waitForSelector('#title');

@@ -1,6 +1,6 @@
 // Nuxt: the module's client plugin and Nitro plugin, joined on the page's trace and visitor.
 import { chromium } from 'playwright';
-import { assert, find, freePort, INGEST, run, start, stop } from '../../lib.mjs';
+import { assert, find, freePort, INGEST, run, start, stop, VISITOR } from '../../lib.mjs';
 
 await run('npx', ['nuxt', 'build'], { env: { NITRO_PRESET: 'node-server' } });
 const port = await freePort();
@@ -8,7 +8,7 @@ const env = { PORT: String(port), TASALIO_KEY: 'tsl_sk_e2e', TASALIO_HOST: INGES
 const server = await start('node', ['.output/server/index.mjs'], { env, ready: /Listening/ });
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage(VISITOR);
   await page.goto(`http://localhost:${port}/users/7`);
   await page.click('#buy');
   await page.waitForSelector('#status:text("failed")');

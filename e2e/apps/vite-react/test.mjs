@@ -1,14 +1,14 @@
 // The browser SDK with replay on a Vite React page, and Express behind it on the same origin:
 // the server error must carry the page's trace, device and session.
 import { chromium } from 'playwright';
-import { assert, find, freePort, INGEST, items, run, start, stop, until } from '../../lib.mjs';
+import { assert, find, freePort, INGEST, items, run, start, stop, until, VISITOR } from '../../lib.mjs';
 
 const port = await freePort();
 await run('npx', ['vite', 'build', '--logLevel', 'warn'], { env: { VITE_INGEST: INGEST } });
 const server = await start('node', ['server.mjs'], { env: { INGEST, PORT: String(port) } });
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage(VISITOR);
   await page.goto(`http://localhost:${port}/`);
   await page.click('#buy');
   await page.waitForSelector('#status:text("500")');

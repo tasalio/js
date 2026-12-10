@@ -202,7 +202,7 @@ describe('client', () => {
 
 describe('tunnel', () => {
   const request = () =>
-    new Request('https://shop.example/t/v1/batch?_k=tsl_pk_x&other=1', {
+    new Request('https://shop.example/t/v1/batch?other=1&compression=gzip&_k=tsl_pk_x', {
       method: 'POST',
       body: 'gz',
       headers: { cookie: 'session=secret', authorization: 'Bearer tsl_pk_x', 'content-type': 'text/plain', 'content-encoding': 'gzip', 'x-forwarded-for': '1.2.3.4', referer: 'https://shop.example/account' },
@@ -215,12 +215,12 @@ describe('tunnel', () => {
     expect(config.env).toEqual({ TASALIO_TUNNEL_ROUTE: '/t', TASALIO_TUNNEL_HOST: 'https://in.example' });
   });
 
-  it('forwards the body, its type and encoding and the key, never cookies or other headers', async () => {
+  it('forwards the body, its type and encoding and the key, never cookies, other headers or other parameters', async () => {
     const upstream = vi.fn(async (_url: string, _init: RequestInit) => new Response('{"ok":1}', { status: 202, headers: { 'content-type': 'application/json', 'set-cookie': 'a=b', 'retry-after': '5' } }));
     vi.stubGlobal('fetch', upstream);
     const res = await tunnel({ host: 'https://in.example/' }).POST(request());
     const [url, init] = upstream.mock.calls[0]!;
-    expect(url).toBe('https://in.example/v1/batch?_k=tsl_pk_x');
+    expect(url).toBe('https://in.example/v1/batch?_k=tsl_pk_x&compression=gzip');
     expect(Object.fromEntries(new Headers(init.headers))).toEqual({ authorization: 'Bearer tsl_pk_x', 'content-type': 'text/plain', 'content-encoding': 'gzip' });
     expect(new TextDecoder().decode(init.body as ArrayBuffer)).toBe('gz');
     expect([res.status, await res.text(), res.headers.get('retry-after'), res.headers.get('set-cookie')]).toEqual([202, '{"ok":1}', '5', null]);

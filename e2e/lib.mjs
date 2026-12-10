@@ -5,6 +5,8 @@ import { createServer } from 'node:net';
 
 export { assert };
 export const INGEST = process.env.INGEST ?? 'http://localhost:4399';
+/** A person's browser: a server sends no span for a headless one (spec section 10). */
+export const VISITOR = { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36' };
 
 /** A port nothing listens on: other test runs may share this machine. */
 export const freePort = () =>

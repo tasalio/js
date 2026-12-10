@@ -1,7 +1,7 @@
 // React Router framework mode: page views by route pattern, a loader with a span and log, an action that throws,
 // all on the page's trace and device.
 import { chromium } from 'playwright';
-import { assert, find, freePort, INGEST, items, run, start, stop } from '../../lib.mjs';
+import { assert, find, freePort, INGEST, items, run, start, stop, VISITOR } from '../../lib.mjs';
 
 const env = { INGEST, VITE_INGEST: INGEST, TASALIO_KEY: 'tsl_sk_e2e' };
 await run('npx', ['react-router', 'build'], { env });
@@ -9,7 +9,7 @@ const port = await freePort();
 const server = await start('npx', ['react-router-serve', 'build/server/index.js'], { env: { ...env, PORT: String(port) }, ready: /react-router-serve/ });
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage(VISITOR);
   await page.goto(`http://localhost:${port}/`);
   await page.click('#like');
   await page.click('#user');

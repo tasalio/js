@@ -1,7 +1,7 @@
 // Astro with the node adapter: the integration's page script on an on-demand page with a React island and
 // on a prerendered page, and the middleware's scope, span and error for an endpoint the island calls.
 import { chromium } from 'playwright';
-import { assert, find, freePort, INGEST, run, start, stop } from '../../lib.mjs';
+import { assert, find, freePort, INGEST, run, start, stop, VISITOR } from '../../lib.mjs';
 
 const env = { INGEST, PUBLIC_TASALIO_KEY: 'tsl_pk_e2e', TASALIO_KEY: 'tsl_sk_e2e', TASALIO_HOST: INGEST };
 await run('npx', ['astro', 'build', '--silent'], { env });
@@ -9,7 +9,7 @@ const port = await freePort();
 const server = await start('node', ['serve.mjs'], { env: { ...env, PORT: String(port), HOST: '127.0.0.1' } });
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage(VISITOR);
   await page.goto(`http://127.0.0.1:${port}/users/42`);
   await page.click('#buy');
   await page.waitForSelector('#status:text("500")');

@@ -115,7 +115,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
   /** Input the session has been told about, so only a person's activity keeps it alive. */
   let touched = 0;
   let seen = Date.now();
-  let interacted = resumed && seq > 0;
+  let interacted = resumed && (seq > 0 || saved['i'] === true);
   let consoleLines = 0;
   let floods: number[] = [];
   let lastFull = 0;
@@ -126,7 +126,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
   let timer: ReturnType<typeof setInterval> | undefined;
   const offs: Array<() => void> = [];
 
-  const save = () => ss.set(STATE, mode && { s: session, tab: c.tab, id, seq, t: started, m: mode, slow });
+  const save = () => ss.set(STATE, mode && { s: session, tab: c.tab, id, seq, t: started, m: mode, slow, i: interacted });
   const url = (href: string) => {
     const u = strip(href);
     if (urls[urls.length - 1] !== u && urls.length < 25) urls.push(u);
@@ -222,7 +222,8 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
     }
     if ((source === 1 || source === 6) && Array.isArray(e.data?.['positions'])) e.data['positions'] = (e.data['positions'] as Props[]).filter((p) => !blockedNode(p['id']));
     // Sources 1 to 6 are the person's: pointer, scroll, resize, input, touch.
-    if (typeof source === 'number' && source >= 1 && source <= 6) interacted = true;
+    // Kept with the recording: whoever touched its first page is still there on the next.
+    if (typeof source === 'number' && source >= 1 && source <= 6 && !interacted) (interacted = true), save();
     if (e.type === 4 && typeof e.data?.['href'] === 'string') url((e.data['href'] = strip(e.data['href'])));
     lastInput ||= e.timestamp;
     if (e.type === 2) walk(e.data!['node'] as Props);

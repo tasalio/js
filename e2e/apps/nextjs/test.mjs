@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { chromium } from 'playwright';
-import { assert, find, freePort, INGEST, start, stop } from '../../lib.mjs';
+import { assert, find, freePort, INGEST, start, stop, VISITOR } from '../../lib.mjs';
 
 const env = { TASALIO_KEY: 'tsl_sk_e2e', NEXT_PUBLIC_TASALIO_KEY: 'tsl_pk_e2e', TASALIO_HOST: INGEST, NEXT_TELEMETRY_DISABLED: '1' };
 const build = spawnSync('npx', ['next', 'build'], { env: { ...process.env, ...env }, encoding: 'utf8' });
@@ -15,7 +15,7 @@ const port = await freePort();
 const server = await start('npx', ['next', 'start', '-p', String(port)], { env, ready: /Ready in/ });
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage(VISITOR);
   await page.goto(`http://localhost:${port}/`);
   await page.click('#buy');
   await page.waitForSelector('#status:text("500")');
