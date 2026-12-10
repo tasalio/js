@@ -528,3 +528,31 @@ it("spans through the OpenTelemetry exporter go through redactedKeys, keeping th
   const span = JSON.parse(bodies[0]!).resourceSpans[0].scopeSpans[0].spans[0] as { attributes: { key: string; value: { stringValue: string } }[] };
   expect(Object.fromEntries(span.attributes.map((a) => [a.key, a.value.stringValue]))).toEqual({ 'user.id': 'u1', 'session.id': 's1', 'device.id': 'd1', api_token: '[Filtered]', internal_code: '[Filtered]', route: '/a' });
 });
+
+it("logs through the OpenTelemetry exporter go through redactedKeys, keeping the record's own user.id, session.id and device.id", async () => {
+  const bodies: string[] = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (b: Buffer) => chunks.push(b)).on('end', () => {
+      const raw = Buffer.concat(chunks);
+      if (req.url === '/v1/logs') bodies.push((req.headers['content-encoding'] === 'gzip' ? gunzipSync(raw) : raw).toString());
+      res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const { createRequire } = await import('node:module');
+  const { logs } = createRequire(createRequire(import.meta.url).resolve('@opentelemetry/sdk-node'))('@opentelemetry/api') as typeof import('@opentelemetry/api');
+  sdk.init({ key: 'tsl_sk_test', host: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, transport, processHandlers: false, contextLines: 0, traces: false, redactedKeys: ['internal_code'] });
+  const { register } = await import('../src/otel');
+  // The OpenTelemetry API keeps the first global provider, and an earlier register() set one.
+  logs.disable();
+  const otel = await register({ instrumentations: [] });
+  try {
+    logs.getLogger('t').emit({ body: 'charged', attributes: { 'user.id': 'u1', 'session.id': 's1', 'device.id': 'd1', api_token: 't', internal_code: 'c', route: '/a' } });
+  } finally {
+    await otel.shutdown();
+    server.close();
+  }
+  const record = JSON.parse(bodies[0]!).resourceLogs[0].scopeLogs[0].logRecords[0] as { attributes: { key: string; value: { stringValue: string } }[] };
+  expect(Object.fromEntries(record.attributes.map((a) => [a.key, a.value.stringValue]))).toEqual({ 'user.id': 'u1', 'session.id': 's1', 'device.id': 'd1', api_token: '[Filtered]', internal_code: '[Filtered]', route: '/a' });
+});
