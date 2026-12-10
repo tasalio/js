@@ -13,6 +13,8 @@ import { check, Ingest, options, pattern, run, scenarios, type Call, type Props,
 
 const skip: Record<string, string> = spec.skipped;
 const has = (steps: Step[], names: string[]): boolean => steps.some((s) => names.includes(s.do) || has(s.steps ?? [], names));
+const WINDOWS = 'Windows has no POSIX signals: process.kill ends the process outright and SIGINT comes only from a console Ctrl+C, so no handler sees a signal sent from outside';
+const notApplicable = (s: Scenario): string | undefined => skip[s.name] ?? (process.platform === 'win32' && has(s.steps, ['signal']) ? WINDOWS : undefined);
 
 /**
  * A scenario that ends the process runs in one of its own, against the built package and an ingest on a real
@@ -71,7 +73,7 @@ describe('node fixtures', () => {
   });
 
   for (const s of scenarios(['common', 'server', 'otlp', 'heartbeats', 'scheduler', 'config'])) {
-    (skip[s.name] ? it.skip : it)(s.name, async () => {
+    (notApplicable(s) ? it.skip : it)(s.name, async () => {
       const ingest = new Ingest(s.respond, { body: s.config, status: s.configStatus, lib: 'tasalio-node' });
       if (has(s.steps, ['signal', 'crash'])) return check(s.expect ?? {}, ingest, { logged: [], exitCode: await inProcess(s, ingest) });
       // heartbeats.json, and a scenario that moves the clock, run on the runner's clock: retry waits, held answers and startHeartbeat's timer.

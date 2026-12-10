@@ -104,7 +104,8 @@ w.on('exit', (code) => console.log('worker exit', code));`;
   expect(ours.out.match(/worker exit \d+/)?.[0]).toBe(plain.out.match(/worker exit \d+/)?.[0]);
 });
 
-describe('signals (spec section 16.3)', () => {
+// Windows has no POSIX signals: process.kill ends the process outright and SIGINT comes only from a console Ctrl+C, so no handler sees a signal sent from outside.
+describe.skipIf(process.platform === 'win32')('signals (spec section 16.3)', () => {
   const body = (extra = '') => `${extra}\nsdk.track('queued', {}, { userId: 'u1' });\nprocess.kill(process.pid, 'SIGINT');\nsetTimeout(() => console.log('still alive'), 1500);`;
 
   it('SIGINT flushes the queue, then ends the process as it would have without us', async () => {
