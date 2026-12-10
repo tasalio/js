@@ -1,5 +1,13 @@
 # @tasalio/nuxt
 
+## 0.3.1
+
+### Patch Changes
+
+- Updated dependencies [62b853a]
+  - @tasalio/node@0.3.1
+  - @tasalio/browser@0.3.1
+
 ## 0.3.0
 
 ### Minor Changes
