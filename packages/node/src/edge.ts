@@ -26,7 +26,7 @@ export function init(options?: ServerOptions): ServerClient {
 
 export const {
   track, identify, setTraits, unsetTraits, captureException, captureMessage, setUser, setTag, setTags, setContext, register, registerOnce, unregister,
-  addBreadcrumb, reset, withScope, enterScope, scopeFromRequest, startSpan, logger, checkIn, withHeartbeat, flush, close,
+  addBreadcrumb, reset, withScope, enterScope, scopeFromRequest, startSpan, logger, checkIn, withHeartbeat, startHeartbeat, flush, close,
 } = api(() => G.__tasalio_edge__);
 export const getClient = (): ServerClient | undefined => G.__tasalio_edge__;
 

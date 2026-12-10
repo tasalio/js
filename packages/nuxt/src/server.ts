@@ -34,7 +34,7 @@ export default function plugin(nitroApp: NitroApp): void {
   nitroApp.h3App.handler = (event) =>
     c.als?.getStore()
       ? handler(event)
-      : c.request({ method: event.method ?? 'GET', url: event.path ?? '/', headers: (n) => event.node.req.headers[n] }, async (finish) => {
+      : c.request({ method: event.method ?? 'GET', url: event.path ?? '/', headers: (n) => event.node.req.headers[n], all: () => Object.entries(event.node.req.headers) }, async (finish) => {
           try {
             const out = await handler(event);
             finish(event.node.res.statusCode);

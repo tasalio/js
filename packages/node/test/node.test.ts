@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import winston from 'winston';
 import * as sdk from '../src/index';
 import { expressErrorHandler } from '../src/express';
+import { tasalio as honoMiddleware } from '../src/hono';
 import release from '../../../spec/fixtures/release.json';
 import responses from '../../../spec/fixtures/responses.json';
 import { waitUntil, withEnv, wrapFetch } from '../src/server';
@@ -733,5 +734,55 @@ describe('the node transport on a real socket (spec section 15.2)', () => {
     expect([ingest.batches(), ingest.sockets.size]).toEqual([3, 3]);
     await client.close(0);
     ingest.stop();
+  });
+});
+
+describe('framework traps (spec section 13.1)', () => {
+  const errors = () => sent.filter((s) => s.path === '/v1/errors').flatMap((s) => s.body['errors'] as Record<string, unknown>[]);
+
+  it('2,000 requests through a wrapped handler and a middleware run at a constant stack depth, with the request body unread', async () => {
+    start();
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = Infinity;
+    const depths: number[] = [];
+    let read = false;
+    const seen = (request: Request) => void (depths.push(new Error().stack!.split('\n').length), (read ||= request.bodyUsed));
+    const handler = sdk.withTasalio(async (request: Request) => (seen(request), new Response('ok')));
+    const middleware = honoMiddleware();
+    for (let i = 0; i < 2000; i++) {
+      await handler(new Request('https://app.test/items', { method: 'POST', body: 'x' }));
+      const raw = new Request('https://app.test/items', { method: 'POST', body: 'x' });
+      await middleware({ req: { raw, routePath: '/items' }, res: new Response('ok') }, async () => seen(raw));
+    }
+    Error.stackTraceLimit = limit;
+    // The first request also starts the client; from then on a handler and a middleware each have their one depth.
+    expect(new Set(depths.slice(2)).size).toBe(2);
+    expect(depths.slice(-2)).toEqual(depths.slice(2, 4));
+    expect(read).toBe(false);
+  });
+
+  it('what a handler throws is captured once, though the framework reports it too', async () => {
+    start();
+    const thrown = new Error('thrown through the adapter');
+    await expect(sdk.withTasalio(async () => Promise.reject(thrown))(new Request('https://app.test/x'))).rejects.toBe(thrown);
+    expressErrorHandler()(thrown, {}, {}, () => {});
+    sdk.captureException(thrown);
+    await sdk.flush();
+    expect(errors()).toHaveLength(1);
+  });
+
+  it('the span carries the status the response ended with, not the first one set', async () => {
+    start();
+    const server = http.createServer((_req, res) => {
+      res.statusCode = 200;
+      res.statusCode = 503;
+      res.end('down');
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as AddressInfo;
+    await new Promise<void>((r) => http.get(`http://127.0.0.1:${port}/x`, (res) => res.resume().on('end', r)));
+    server.close();
+    await sdk.flush();
+    expect(attr(spans().find((s) => s['kind'] === 2)!, 'http.response.status_code')).toEqual({ intValue: '503' });
   });
 });

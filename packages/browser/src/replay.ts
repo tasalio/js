@@ -54,6 +54,8 @@ const selectors = (...parts: unknown[]): { ok: string; bad: string[] } => {
   return { ok: ok.join(','), bad };
 };
 
+const PAGE = globalThis as { __tasalio_recording__?: boolean };
+
 /**
  * Session replay (spec section 12). The recorder, with rrweb, loads only once a session will be recorded.
  * Options passed here win over the project's settings from `/v1/config`.
@@ -63,6 +65,10 @@ export const replay = (options: ReplayOptions = {}): Integration => ({
   setup: ((c: BrowserClient) => {
     let stop: (() => void) | undefined;
     let ended = false;
+    const release = () => {
+      PAGE.__tasalio_recording__ = false;
+      stop = undefined;
+    };
     const begin = async () => {
       await c.ready;
       const r: Props = isObj(c.remote['replay']) ? c.remote['replay'] : {};
@@ -94,14 +100,19 @@ export const replay = (options: ReplayOptions = {}): Integration => ({
       const buffered = fnv(`${session}:replay-error`) < settings.errorRate || settings.triggers.length > 0;
       if (!sampled && !buffered && !sessionStorage.getItem('tsl_replay')) return;
       const { record } = await import('./recorder');
+      if (ended || stop) return;
+      // Two recorders patch the same browser APIs and each records the other's work (spec section 12).
+      if (PAGE.__tasalio_recording__) return c.log.warn('replay is off: another session recorder is already running on this page');
+      PAGE.__tasalio_recording__ = true;
       // Once the session rotates or resets, the next one is sampled afresh.
-      if (!ended && !stop) stop = c.guard('replay', () => record(c, settings, sampled, () => ((stop = undefined), start())));
+      const end = c.guard('replay', () => record(c, settings, sampled, () => (release(), start())));
+      if (end) stop = () => (end(), release());
+      else release();
     };
     const start = () => void begin().catch((e) => c.log.debug(`replay did not start: ${String(e)}`));
     const off = c.on('consent', (v) => {
       if (v === 'granted') return start();
       stop?.();
-      stop = undefined;
     });
     start();
     return () => {

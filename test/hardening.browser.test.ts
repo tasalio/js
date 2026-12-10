@@ -590,3 +590,27 @@ it('replay holds segments while offline and sends them once back online', async 
   await vi.waitFor(() => expect(segments(ingest).map((s) => s['seq'])).toEqual([0]));
   document.body.innerHTML = '';
 });
+
+it('a second recorder on the page warns and records nothing; it may start once the first has stopped', async () => {
+  const replays = (ingest: Ingest) => ingest.requests.filter((r) => r.path === '/v1/replay');
+  const first = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+  await tick(50);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const other = new Ingest();
+  const second = new sdk.BrowserClient({ key: 'tsl_pk_other', host: 'https://ingest.test', transport: other.transport, filterBots: false, defaultIntegrations: false, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+  await tick(50);
+  touch();
+  await Promise.all([first.c.flush(), second.flush()]);
+  expect(warn.mock.calls.flat().join(' ')).toContain('another session recorder');
+  expect(replays(first.ingest).length).toBeGreaterThan(0);
+  expect(replays(other)).toHaveLength(0);
+  await second.close(0);
+  await first.c.close(0);
+  const third = new sdk.BrowserClient({ key: 'tsl_pk_other', host: 'https://ingest.test', transport: other.transport, filterBots: false, defaultIntegrations: false, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+  await tick(50);
+  touch();
+  await third.flush();
+  await third.close(0);
+  warn.mockRestore();
+  expect(replays(other).length).toBeGreaterThan(0);
+});
