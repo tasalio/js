@@ -93,8 +93,9 @@ describe('node fixtures', () => {
       const settle = async <T>(p: Promise<T>): Promise<T> => {
         let done = false;
         void p.finally(() => (done = true)).catch(() => {});
-        // A send that needs no wait settles at once, so the clock moves only as far as the scenario says.
-        for (let step = 0; fake && !done; step = 500) await vi.advanceTimersByTimeAsync(step);
+        // A send that needs no wait settles at once, so the clock moves only as far as the scenario says. It moves
+        // only while the ingest is idle: reading a body takes real time, which must not run out a request's deadline.
+        for (let step = 0; fake && !done; step = 500) await ingest.idle().then(() => vi.advanceTimersByTimeAsync(step));
         return p;
       };
       sdk.init({ ...base, ...given } as sdk.NodeOptions);

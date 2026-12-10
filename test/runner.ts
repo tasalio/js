@@ -88,6 +88,13 @@ export class Ingest {
     if (min && '$lib' in min) this.config.body = { ...config.body, min_sdk_version: { [config.lib ?? '']: min['$lib'] } };
   }
 
+  private reading = new Set<Promise<Uint8Array>>();
+
+  /** Resolves once no request body is being read: on the scenario's clock the ingest answers in no time. */
+  async idle(): Promise<void> {
+    while (this.reading.size) await Promise.allSettled(this.reading);
+  }
+
   transport = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
     const headers = new Headers(init.headers);
@@ -98,8 +105,9 @@ export class Ingest {
     if (path === '/v1/check-ins' && !bearer.startsWith('Bearer tsl_sk_')) return Response.json({ error: 'otlp_scope_required' }, { status: 403 });
     if (!/^Bearer \S+$/.test(bearer) && !key?.startsWith('tsl_pk_') && !path.startsWith('/v1/check-ins/')) return Response.json({ error: 'missing_api_key' }, { status: 401 });
     if (path === '/v1/config') return Response.json(this.config.body ?? {}, { status: this.config.status ?? 200 });
-    let raw = await bytes(init.body);
-    if (headers.get('content-encoding') === 'gzip' || url.searchParams.get('compression') === 'gzip') raw = await gunzip(raw);
+    const read = bytes(init.body).then((raw) => (headers.get('content-encoding') === 'gzip' || url.searchParams.get('compression') === 'gzip' ? gunzip(raw) : raw));
+    this.reading.add(read);
+    const raw = await read.finally(() => this.reading.delete(read));
     const rec: Recorded = { path, query: url.searchParams, headers, text: '' };
     if (path === '/v1/replay') {
       const nl = raw.indexOf(10);
