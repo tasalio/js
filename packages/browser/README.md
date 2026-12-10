@@ -89,7 +89,7 @@ With React 19 pass reactErrorHandler() to createRoot's onUncaughtError and onCau
 
 ## Consent and storage
 
-`init({ consent: 'pending' })` sends events without identity until `optIn()`; `optOut()` erases it. The SDK stores `tsl_did` and `tsl_ses` (cookies, read by your server), `tsl_uid`, `tsl_props` and `tsl_q_<tab>` (localStorage), `tsl_tab` (sessionStorage), and the decision itself as `tsl_consent`, the one key written while consent is withheld. With `cookielessMode: 'always'` nothing is stored. Call `reset()` on logout.
+`init({ consent: 'pending' })` sends events without identity until `optIn()`; `optOut()` erases it. The SDK stores `tsl_did` and `tsl_ses` (cookies, read by your server), `tsl_uid`, `tsl_props` and `tsl_q_<project>_<tab>` (localStorage), `tsl_tab` (sessionStorage), and the decision itself as `tsl_consent`, the one key written while consent is withheld. With `cookielessMode: 'always'` nothing is stored. Call `reset()` on logout.
 
 ## Script tag
 

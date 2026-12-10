@@ -3,7 +3,7 @@ import { DEVICE_DEFAULTS, DeviceClient, type DeviceOptions, type Saved } from '@
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import type { Integration } from '@tasalio/core/options';
 import { nativeFetch } from '@tasalio/core/patch';
-import { attempt, cut, now, timer, uuid, type Props } from '@tasalio/core/util';
+import { attempt, cut, fnv, now, timer, uuid, type Props } from '@tasalio/core/util';
 import { peek as stored, stores, type Persistence } from './storage';
 import { VERSION } from './version';
 
@@ -198,7 +198,7 @@ export class BrowserClient extends DeviceClient {
     else this.s.data.del(this.qkey);
   }
 
-  /** Adopts this tab's own queue and any other tab's left for a minute (spec section 16.1). */
+  /** Adopts this tab's own queue and any other tab's left for a minute (spec section 16.1), of this project and host only. */
   restore(): void {
     const d = this.d;
     if (!d || this.o['persistence'] === 'cookie') return;
@@ -208,11 +208,12 @@ export class BrowserClient extends DeviceClient {
       sessionStorage.setItem('tsl_tab', this.tab);
       this.mark();
       addEventListener('pagehide', () => sessionStorage.removeItem('tsl_tab_open'));
-      this.qkey = `tsl_q_${this.tab}`;
+      const project = `tsl_q_${fnv(`${this.o.key}|${this.o.host}`).toString(36).slice(2, 10)}_`;
+      this.qkey = project + this.tab;
       const ls = localStorage;
       for (let i = ls.length - 1; i >= 0; i--) {
         const key = ls.key(i);
-        if (!key?.startsWith('tsl_q_')) continue;
+        if (!key?.startsWith(project)) continue;
         const slot = JSON.parse(ls.getItem(key) ?? 'null') as Saved | null;
         if (key !== this.qkey && slot && now() - slot.t < 60_000) continue;
         this.adopt(slot);

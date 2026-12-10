@@ -130,7 +130,7 @@ it('a duplicated tab takes its own id and queue slot', () => {
   sessionStorage.setItem('tsl_tab_open', '1');
   const { c } = start();
   expect(c.tab).not.toBe('aaaaaaaa');
-  expect(c.qkey).toBe(`tsl_q_${c.tab}`);
+  expect(c.qkey).toMatch(new RegExp(`^tsl_q_[a-z0-9]+_${c.tab}$`));
 });
 
 it('a reload keeps the tab id', () => {
@@ -384,4 +384,21 @@ it('context strings are cut to 255 UTF-8 bytes, never inside a character or a %X
   } finally {
     history.replaceState(null, '', back);
   }
+});
+
+it("a page adopts only its own project's persisted queue, never another project's on the same origin", async () => {
+  const record = (name: string) => JSON.stringify({ name, event_id: crypto.randomUUID(), timestamp: new Date().toISOString(), payload: {}, context: {} });
+  const theirs = JSON.stringify({ t: Date.now() - 120_000, q: [['event', record('theirs')]] });
+  localStorage.setItem('tsl_q_zzzzzzzz_aaaaaaaa', theirs);
+  localStorage.setItem('tsl_q_bbbbbbbb', theirs);
+  const first = start({ transport: () => new Promise<Response>(() => {}) });
+  sdk.track('mine');
+  dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+  await first.c.close(0);
+  delete (globalThis as { __tasalio__?: unknown }).__tasalio__;
+
+  const { ingest } = start();
+  await sdk.flush();
+  expect(ingest.wire.map((w) => w.value['name'])).toEqual(['mine']);
+  expect([localStorage.getItem('tsl_q_zzzzzzzz_aaaaaaaa'), localStorage.getItem('tsl_q_bbbbbbbb')]).toEqual([theirs, theirs]);
 });
