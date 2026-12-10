@@ -223,7 +223,7 @@ export abstract class Core {
     if (!this.client || (c !== 'event' && c !== 'error')) return true;
     const t = mono();
     const [left, at] = this.tokens.get(c) ?? [100, t];
-    const have = Math.min(100, left + (t - at) / 100);
+    const have = Math.min(100, left + Math.max(0, t - at) / 100);
     if (have < 1) return false;
     this.tokens.set(c, [have - 1, t]);
     return true;

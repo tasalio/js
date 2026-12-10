@@ -315,3 +315,16 @@ it('traits and per-call tags go through redactedKeys like every other surface', 
     await c.close(0);
   }
 });
+
+it('a clock that goes back, as a mocked performance.now does, never blocks capture', async () => {
+  const mono = vi.spyOn(performance, 'now').mockReturnValue(1_800_000_000_000);
+  const c = new TestClient();
+  try {
+    expect(c.submit('event', { name: 'e' })).toBe(true);
+    mono.mockReturnValue(0);
+    expect(c.submit('event', { name: 'e' })).toBe(true);
+  } finally {
+    mono.mockRestore();
+    await c.close(0);
+  }
+});
