@@ -83,6 +83,36 @@ it('an anonymous async V8 frame keeps its file', () => {
   expect(parseStack('Error\n    at async file:///srv/a.js:3:5')).toEqual([{ file: '/srv/a.js', line: 3, col: 4, in_app: true }]);
 });
 
+it('in_app takes only app schemes: masked, in-app-browser and extension frames are not app code', () => {
+  const files = [
+    'webkit-masked-url://hidden/',
+    'iabjs://injected.js',
+    'ms-browser-extension://abc/x.js',
+    'resource://gre/modules/x.js',
+    'https://x.test/app.js',
+    'blob:https://x.test/0f3a',
+    'capacitor://localhost/main.js',
+    'webpack-internal:///./src/app.js',
+    'webpack-internal:///./node_modules/lib/index.js',
+    'C:\\srv\\app.js',
+    '/srv/app.js',
+  ];
+  const stack = 'Error\n' + files.map((f) => `    at f (${f}:1:1)`).join('\n');
+  expect(Object.fromEntries(parseStack(stack).reverse().map((f) => [f.file, f.in_app]))).toEqual({
+    'webkit-masked-url://hidden/': false,
+    'iabjs://injected.js': false,
+    'ms-browser-extension://abc/x.js': false,
+    'resource://gre/modules/x.js': false,
+    'https://x.test/app.js': true,
+    'blob:https://x.test/0f3a': true,
+    'capacitor://localhost/main.js': true,
+    'webpack-internal:///./src/app.js': true,
+    'webpack-internal:///./node_modules/lib/index.js': false,
+    'C:\\srv\\app.js': true,
+    '/srv/app.js': true,
+  });
+});
+
 describe('tracestate threshold', () => {
   it('is OpenTelemetry\'s rejection threshold without trailing zeros', () => {
     const ts = (rate: number) => sample(newTrace(), rate).ts;

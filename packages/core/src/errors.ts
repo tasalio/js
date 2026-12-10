@@ -25,7 +25,15 @@ export interface Exception {
 
 const V8 = /^\s*at (?:(.+?)\s+\()?(?:address at |async )?(.+?)(?::(\d+))?(?::(\d+))?\)?\s*$/;
 const GECKO = /^\s*(?:([^@]*)@)?(.+?):(\d+)(?::(\d+))?\s*$/;
-const NOT_APP = /node_modules|[\\/]vendor[\\/]|^(?:chrome|moz|safari-web|safari)-extension:|^chrome:|^about:|^webpack-internal:|^node:|^internal[\\/]|\[native code\]/;
+const NOT_APP = /node_modules|[\\/]vendor[\\/]|^internal[\\/]|\[native code\]/;
+// Two letters at least, so a Windows drive is no scheme.
+const SCHEME = /^([a-z][a-z\d+.-]+):/i;
+const APP_SCHEMES = ['http', 'https', 'file', 'blob', 'app', 'capacitor', 'ionic', 'webpack', 'webpack-internal', 'ng'];
+
+const inApp = (file: string): boolean => {
+  const scheme = SCHEME.exec(file)?.[1]?.toLowerCase();
+  return !NOT_APP.test(file) && (scheme === undefined || APP_SCHEMES.includes(scheme));
+};
 
 /** Engine stack text to wire frames: crash last, 0-based columns (spec section 7.1). */
 export function parseStack(stack: unknown): Frame[] {
@@ -41,7 +49,7 @@ export function parseStack(stack: unknown): Frame[] {
     file = /eval at [^(]+\((.+?):\d+:\d+\)/.exec(file)?.[1] ?? file;
     if (file.startsWith('file://')) file = file.slice(7).replace(/^\/([A-Za-z]:)/, '$1');
     const fn = (m[1] ?? '').trim();
-    const frame: Frame = { file: cut(file, MAX_FRAME_STRING), line: Number(m[3] ?? 0), in_app: !NOT_APP.test(file) };
+    const frame: Frame = { file: cut(file, MAX_FRAME_STRING), line: Number(m[3] ?? 0), in_app: inApp(file) };
     if (fn && fn !== '<anonymous>') frame.function = cut(fn, MAX_FRAME_STRING);
     // Hermes bytecode frames (`address at`) already count columns from 0.
     if (m[4] !== undefined) frame.col = Math.max(0, Number(m[4]) - (raw.includes('address at ') ? 0 : 1));
