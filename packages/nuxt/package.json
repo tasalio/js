@@ -1,7 +1,6 @@
 {
   "name": "@tasalio/nuxt",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.3.0",
   "description": "Tasalio for Nuxt and Nitro: errors, events, logs, traces and web analytics, with page views by route.",
   "keywords": ["tasalio", "nuxt", "nitro", "vue", "error-tracking", "analytics"],
   "homepage": "https://tasalio.com/docs/install/nuxt",

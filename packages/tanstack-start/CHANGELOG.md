@@ -1,5 +1,15 @@
 # @tasalio/tanstack-start
 
+## 0.3.0
+
+### Minor Changes
+
+- First published version, at the version every @tasalio/* package shares. Spec 1.5.0: credentials, card numbers and IBANs become `[Filtered]` after the `before*` hooks, page URLs lose token-like path segments, heartbeats check in by handle, and the transport follows section 15.
+
+### Patch Changes
+
+- Depends on @tasalio/browser and @tasalio/node 0.3.0.
+
 ## 0.1.0
 
 ### Minor Changes

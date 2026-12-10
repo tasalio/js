@@ -1,7 +1,6 @@
 {
   "name": "@tasalio/react-native",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.3.0",
   "description": "Tasalio for React Native and Expo: errors, product analytics, screens, sessions and an offline queue. JavaScript only, so it runs in Expo Go.",
   "keywords": ["tasalio", "react-native", "expo", "expo-router", "error-tracking", "analytics"],
   "homepage": "https://tasalio.com/docs/install/react-native",

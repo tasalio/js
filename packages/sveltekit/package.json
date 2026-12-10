@@ -1,7 +1,6 @@
 {
   "name": "@tasalio/sveltekit",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.3.0",
   "description": "Tasalio for SvelteKit: errors from hooks, loads and endpoints, page views by route, traces and logs joined to the page.",
   "keywords": ["tasalio", "sveltekit", "svelte", "error-tracking", "analytics"],
   "homepage": "https://tasalio.com/docs/install/sveltekit",
