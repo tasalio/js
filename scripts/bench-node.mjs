@@ -3,6 +3,7 @@
 // With `--base <file>` (see bench-lib.mjs) it gates a pull request against its base branch.
 import { spawnSync } from 'node:child_process';
 import http from 'node:http';
+import net from 'node:net';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { report, root } from './bench-lib.mjs';
@@ -13,12 +14,16 @@ const ok = async () => new Response('{}', { status: 202 });
 const options = { key: 'tsl_sk_bench', host: 'https://ingest.bench', processHandlers: false, contextLines: 0 };
 const gc = () => (globalThis.gc?.(), globalThis.gc?.());
 
+// The load comes over a raw socket: through node:http the SDK would also trace the bench's own outgoing request.
 async function latency(withSdk) {
   if (withSdk) (await sdk()).init({ ...options, transport: ok });
   const server = http.createServer((_req, res) => res.end('ok')).listen(0);
   await new Promise((r) => server.once('listening', r));
-  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
-  const get = () => new Promise((r) => http.get({ port: server.address().port, agent }, (res) => res.resume().on('end', r)));
+  const socket = net.connect(server.address().port, '127.0.0.1');
+  await new Promise((r) => socket.once('connect', r));
+  let answered;
+  socket.on('data', (d) => d.includes('ok') && answered());
+  const get = () => new Promise((r) => ((answered = r), socket.write('GET /orders/1 HTTP/1.1\r\nHost: bench\r\nUser-Agent: bench\r\n\r\n')));
   for (let i = 0; i < 2000; i++) await get();
   const times = [];
   for (let i = 0; i < 20000; i++) {
@@ -27,8 +32,8 @@ async function latency(withSdk) {
     times.push(Number(process.hrtime.bigint() - t) / 1000);
   }
   times.sort((a, b) => a - b);
+  socket.destroy();
   server.close();
-  agent.destroy();
   return { p50: times[times.length >> 1], p99: times[Math.floor(times.length * 0.99)] };
 }
 
@@ -52,13 +57,16 @@ async function send() {
   for (let i = 0; i < 1000; i++) track('checkout', { i }, { userId: `u${i}` });
   await flush();
   const per1000 = requests;
-  const start = process.cpuUsage();
+  // Sending alone: what `track` costs has its own row.
+  let cpu = 0;
   for (let n = 0; n < 100; n++) {
     for (let i = 0; i < 100; i++) track('checkout', { cart: 'x'.repeat(900), i }, { userId: `u${i}` });
+    const start = process.cpuUsage();
     await flush();
+    const used = process.cpuUsage(start);
+    cpu += used.user + used.system;
   }
-  const used = process.cpuUsage(start);
-  return { perRecordUs: (used.user + used.system) / 10_000, per1000 };
+  return { perRecordUs: cpu / 10_000, per1000 };
 }
 
 async function calls() {
@@ -92,7 +100,7 @@ const c = run('calls');
 console.log(`Node ${process.version}, ${process.platform}/${process.arch}`);
 report([
   ['track()', 'track_us', c.track, 'µs', 'timing', 10],
-  ['track(), retained on the heap per call', 'track_bytes', c.trackBytes, 'B', 'timing', 4096],
+  ['track(), retained on the heap per call', 'track_bytes', c.trackBytes, 'B', 'heap', 4096],
   ['captureException(), the first of its kind', 'error_us', c.error, 'µs', 'timing', 100],
   ['captureException(), deduplicated', 'error_dedup_us', c.deduplicated, 'µs', 'timing', 5],
   ['middleware per request, p50', 'request_p50_us', Math.max(0, withSdk.p50 - bare.p50), 'µs', 'timing', 20],

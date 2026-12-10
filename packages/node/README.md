@@ -143,15 +143,15 @@ On Node the SDK sends with `node:https` through its own keep-alive agent, which 
 
 | | Measured | Budget |
 | --- | --- | --- |
-| `track()` | 4 to 5 µs, about 700 B kept a call | 10 µs, 4 KiB |
-| `captureException()`, the first of its kind | 16 to 25 µs | 100 µs |
+| `track()` | 3 to 5 µs, about 500 B kept a call | 10 µs, 4 KiB |
+| `captureException()`, the first of its kind | 15 to 28 µs | 100 µs |
 | `captureException()`, deduplicated | 0.1 µs | 5 µs |
-| Per request, plain `node:http` server | +20 to 40 µs at p50, +100 to 125 µs at p99 | 20 µs, 100 µs |
-| Send path | 18 to 24 µs of CPU a record (serialise, gzip, send) | 5 µs |
+| Per request, plain `node:http` server | +5 to 16 µs at p50, +40 to 105 µs at p99 | 20 µs, 100 µs |
+| Send path | 4 to 5 µs of CPU a record (serialise, gzip at level 3, send) | 5 µs |
 | Queue at 1,000 records of 1 KiB | 1.0 MB | 2 MiB |
 | Requests for 1,000 events | 2 | |
 
-The budgets are the SDK specification's; the request and send costs are over theirs today, and the numbers are published as measured. On every pull request CI runs the same script on the base branch and on the change: a counter fails at 10% over the base, a timing at twice the base.
+The budgets are the SDK specification's, and the numbers are published as measured; on a busy machine the p99 and the send cost reach theirs. On every pull request CI runs the same script on the base branch and on the change: a counter fails at 10% over the base or past its budget, a timing at twice the base.
 
 A failing ingest (down, 10 s slow, 500, 429, 413, connection resets, garbage) changes neither the app's responses nor its latency; the tests prove each case.
 

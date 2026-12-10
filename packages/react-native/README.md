@@ -61,7 +61,7 @@ Each record carries the OS and version, device model and manufacturer, emulator,
 
 ## Overhead
 
-The SDK shares its core with `@tasalio/browser`, whose numbers are measured in `scripts/bench-browser.mjs`: a `track()` costs about 33 µs and the queue at its cap about 1 MB.
+The SDK shares its core with `@tasalio/browser`, whose numbers are measured in `scripts/bench-browser.mjs`: a `track()` costs 50 to 90 µs at 4x CPU throttling and the queue at its cap about 1 MB.
 
 ## Support
 
