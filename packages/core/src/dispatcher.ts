@@ -1,7 +1,7 @@
 import { decide, held, type Decision } from './decide';
 import { MAX_BATCH_ITEMS, MAX_BODY_BYTES, MAX_ERROR_ITEMS } from './limits';
 import type { Log } from './log';
-import { bytes, iso, isObj, now, sleep, timer } from './util';
+import { bytes, iso, isObj, mono, sleep, timer } from './util';
 
 export type Category = 'event' | 'identify' | 'error' | 'log' | 'span';
 export type Reason = 'queue_overflow' | 'sample_rate' | 'event_processor' | 'before_send' | 'send_error' | 'ratelimit' | 'invalid' | 'deduplicated' | 'consent';
@@ -11,6 +11,8 @@ export interface Entry {
   readonly s: string;
   readonly n: number;
   tries: number;
+  /** The persisted segment that holds it, in a client (spec section 16.1). */
+  seg?: number;
 }
 
 export interface Reply {
@@ -18,6 +20,8 @@ export interface Reply {
   body: unknown;
   retryAfter: number;
   categories: string;
+  /** The answer is an HTML page, so not ingest's (spec section 15, rule 7). */
+  html?: boolean;
 }
 
 /** Sends one request body; never throws. `status: 0` is no answer. */
@@ -43,14 +47,23 @@ export interface DispatcherOptions {
   /** Body-level `context` for /v1/batch and /v1/errors, as JSON. */
   context: string;
   online?: () => boolean;
-  changed?: () => void;
+  /** The queue changed; with an entry, that entry left it. */
+  changed?: (gone?: Entry) => void;
   /** Send `sent_at`, so ingest corrects a device clock that is off (spec section 15.2). */
   sentAt?: boolean;
+  /** A client runtime: a redirect is a captive portal, not a misconfigured endpoint. */
+  client?: boolean;
+  /** Records in one request (spec section 15.2). */
+  maxBatchSize?: number;
+  /** Bytes the whole queue may hold (spec section 16.1). */
+  maxQueueBytes?: number;
   stopped?: (code: string) => void;
 }
 
-const EVICT: readonly Category[] = ['event', 'identify', 'log', 'span', 'error'];
+/** What goes first when the queue is over its bytes; a log or span only ever makes room among logs and spans. */
+const EVICT: readonly Category[] = ['span', 'log', 'event', 'identify', 'error'];
 const TELEMETRY: readonly Category[] = ['log', 'span'];
+const PORTAL_MS = 300_000;
 
 export class Dispatcher {
   readonly routes: Route[] = [
@@ -73,13 +86,21 @@ export class Dispatcher {
   serial = true;
   /** Background sends. Off where each request flushes through `waitUntil`: workerd refuses I/O from a timer outside its request. */
   timers = true;
-  /** Bytes the queue may hold, logs and spans counted apart; the oldest records go first, as with `maxQueueSize`. */
-  maxBytes = Infinity;
+  /** Until when a captive portal or a proxy's page stands between the SDK and ingest. */
+  private portal = 0;
+  /** Records in the next request: halved after a timeout or a reset, whole again after an acceptance. */
+  private batch: number;
+  private held = new Map<Category, number>();
+  bytes = 0;
+  /** The most records queued at once since the last report. */
+  high = 0;
   private billingSaid = false;
   stopped = false;
   inflight = new Set<Entry>();
 
-  constructor(private o: DispatcherOptions) {}
+  constructor(private o: DispatcherOptions) {
+    this.batch = o.maxBatchSize || Infinity;
+  }
 
   route(c: Category): Route | undefined {
     return this.routes.find((r) => r.cats.includes(c));
@@ -89,32 +110,55 @@ export class Dispatcher {
     return this.routes.reduce((n, r) => n + r.q.length, 0);
   }
 
-  get bytes(): number {
-    return this.routes.reduce((n, r) => r.q.reduce((m, e) => m + e.n, n), 0);
+  private tally(e: Entry, by: 1 | -1): void {
+    this.held.set(e.c, (this.held.get(e.c) ?? 0) + by);
+    this.bytes += by * e.n;
+    if (by < 0) this.o.changed?.(e);
   }
 
   /** Queues a serialised record. `false` when it could not be accepted. */
-  push(c: Category, s: string): boolean {
+  push(c: Category, s: string, seg = 0): boolean {
     const r = this.route(c);
     if (this.stopped || !r) return false;
-    r.q.push({ c, s, n: bytes(s), tries: 0 });
+    const entry: Entry = { c, s, n: bytes(s), tries: 0 };
+    if (seg) entry.seg = seg;
+    r.q.push(entry);
+    this.tally(entry, 1);
     // Logs and spans fill their own room, so a logging loop never pushes out events, identifies or errors.
-    const pool = EVICT.filter((x) => TELEMETRY.includes(x) === TELEMETRY.includes(c));
-    const over = () => {
-      const held = this.routes.flatMap((q) => q.q).filter((e) => pool.includes(e.c));
-      return held.length > this.o.maxQueueSize || (this.maxBytes < Infinity && held.reduce((n, e) => n + e.n, 0) > this.maxBytes);
-    };
-    while (over()) {
-      const victim = pool.map((cat) => this.route(cat)?.q.find((e) => e.c === cat && !this.inflight.has(e))).find(Boolean);
-      if (!victim) break;
-      this.remove([victim]);
-      this.count('queue_overflow', victim.c);
+    const telemetry = TELEMETRY.includes(c);
+    const pool = EVICT.filter((x) => TELEMETRY.includes(x) === telemetry);
+    const count = () => pool.reduce((n, x) => n + (this.held.get(x) ?? 0), 0);
+    const max = this.o.maxQueueBytes ?? Infinity;
+    let kept = true;
+    while (count() > this.o.maxQueueSize || this.bytes > max) {
+      const victim = this.oldest(count() > this.o.maxQueueSize || telemetry ? pool : EVICT, entry) ?? entry;
+      if (victim === entry) kept = false;
+      this.evict(victim);
+      if (!kept) break;
     }
+    this.high = Math.max(this.high, this.size);
     this.o.changed?.();
-    return true;
+    return kept;
   }
 
-  count(reason: Reason, c: Category, n = 1): void {
+  // ponytail: a linear scan and a splice per eviction; a ring buffer per category if a full queue ever shows in a profile.
+  private oldest(cats: readonly Category[], not: Entry): Entry | undefined {
+    for (const c of cats) {
+      if (!this.held.get(c)) continue;
+      const e = this.route(c)?.q.find((x) => x.c === c && x !== not && !this.inflight.has(x));
+      if (e) return e;
+    }
+    return undefined;
+  }
+
+  private evict(e: Entry): void {
+    const q = this.route(e.c)!.q;
+    q.splice(q.indexOf(e), 1);
+    this.tally(e, -1);
+    this.count('queue_overflow', e.c);
+  }
+
+  count(reason: Reason, c: Category | 'replay', n = 1): void {
     const key = `${reason}|${c}`;
     this.counts.set(key, (this.counts.get(key) ?? 0) + n);
     if (!this.timers) return;
@@ -126,20 +170,26 @@ export class Dispatcher {
 
   remove(entries: readonly Entry[]): void {
     const gone = new Set(entries);
-    for (const r of this.routes) r.q = r.q.filter((e) => !gone.has(e));
+    for (const r of this.routes)
+      r.q = r.q.filter((e) => {
+        if (!gone.has(e)) return true;
+        this.tally(e, -1);
+        return false;
+      });
     for (const e of entries) this.inflight.delete(e);
     this.o.changed?.();
   }
 
-  isHeld(cats: readonly string[]): boolean {
-    const t = now();
-    return cats.some((c) => (this.until.get(c) ?? 0) > t);
+  /** `firm` asks only about holds an explicit flush does not lift: the server's own, and a captive portal. */
+  isHeld(cats: readonly string[], firm = false): boolean {
+    const t = mono();
+    return this.portal > t || cats.some((c) => ((firm ? this.firm : this.until).get(c) ?? 0) > t);
   }
 
   /** Milliseconds until the first route with work is free to send. */
   nextIn(): number {
-    const t = now();
-    const waits = this.routes.filter((r) => r.q.length).map((r) => Math.max(0, ...r.cats.map((c) => (this.until.get(c) ?? 0) - t)));
+    const t = mono();
+    const waits = this.routes.filter((r) => r.q.length).map((r) => Math.max(0, this.portal - t, ...r.cats.map((c) => (this.until.get(c) ?? 0) - t)));
     return waits.length ? Math.min(...waits) : -1;
   }
 
@@ -151,7 +201,8 @@ export class Dispatcher {
       const local = Math.max(1500, Math.ceil(raw + (Math.random() - 0.5) * raw));
       const server = Math.min(seconds * 1000, 21_600_000);
       const wait = floor ? Math.max(server, local) : server || local;
-      this.until.set(c, Math.max(this.until.get(c) ?? 0, now() + wait));
+      this.until.set(c, Math.max(this.until.get(c) ?? 0, mono() + wait));
+      if (server) this.firm.set(c, this.until.get(c)!);
     }
   }
 
@@ -163,18 +214,19 @@ export class Dispatcher {
     }
   }
 
-  /** Back online: retry now, except where the server asked to wait (spec section 15.1). */
+  /** Back online, back in the foreground or a new page: retry now, except where the server asked to wait (spec section 15.1). */
   online(): void {
-    const t = now();
+    const t = mono();
+    this.portal = 0;
     for (const c of [...this.until.keys()]) if (!((this.firm.get(c) ?? 0) > t)) this.until.delete(c);
     this.strikes.clear();
     this.schedule(0);
   }
 
   schedule(ms: number): void {
-    if (this.stopped || !this.timers || ms < 0 || (this.wake && this.wakeAt <= now() + ms)) return;
+    if (this.stopped || !this.timers || ms < 0 || (this.wake && this.wakeAt <= mono() + ms)) return;
     clearTimeout(this.wake);
-    this.wakeAt = now() + ms;
+    this.wakeAt = mono() + ms;
     this.wake = timer(() => {
       this.wake = undefined;
       void this.flush().then(() => {
@@ -184,9 +236,12 @@ export class Dispatcher {
     }, ms);
   }
 
-  /** Every record queued when this is called was accepted. Serialised: one drain at a time. */
-  flush(): Promise<boolean> {
-    const run = (): Promise<boolean> => this.drain().catch(() => false);
+  /**
+   * Every record queued when this is called was accepted. Serialised: one drain at a time.
+   * `explicit` is the app asking: it tries past the local backoff, never past a wait the server asked for.
+   */
+  flush(explicit = false): Promise<boolean> {
+    const run = (): Promise<boolean> => this.drain(explicit).catch(() => false);
     const p = this.chain && this.serial ? this.chain.then(run, run) : run();
     this.chain = p;
     void p.finally(() => {
@@ -195,7 +250,7 @@ export class Dispatcher {
     return p;
   }
 
-  private async drain(): Promise<boolean> {
+  private async drain(explicit: boolean): Promise<boolean> {
     if (this.stopped) return false;
     const owed = new Set(this.routes.flatMap((r) => r.q));
     let ok = true;
@@ -203,16 +258,16 @@ export class Dispatcher {
     for (const r of this.routes) {
       if (!r.q.some((e) => owed.has(e))) continue;
       if (r.path === '/v1/batch') sentBatch = true;
-      if (!(await this.drainRoute(r, owed))) ok = false;
+      if (!(await this.drainRoute(r, owed, explicit))) ok = false;
     }
-    if (!sentBatch && this.counts.size && !this.stopped && !this.isHeld(['event'])) await this.request(this.routes[1]!, []);
+    if (!sentBatch && this.counts.size && !this.stopped && !this.isHeld(['event'])) await this.request(this.route('event')!, []);
     return ok && !this.stopped;
   }
 
-  private async drainRoute(r: Route, owed: Set<Entry>): Promise<boolean> {
-    let limit = r.max;
+  private async drainRoute(r: Route, owed: Set<Entry>, explicit: boolean): Promise<boolean> {
+    let limit = Math.min(r.max, this.batch);
     let ok = true;
-    while (!this.stopped && !this.isHeld(r.cats)) {
+    while (!this.stopped && !this.isHeld(r.cats, explicit)) {
       const pending = r.q.filter((e) => owed.has(e) && !this.inflight.has(e));
       if (!pending.length) break;
       const chunk: Entry[] = [];
@@ -230,7 +285,7 @@ export class Dispatcher {
         } else limit = Math.max(1, chunk.length >> 1);
         continue;
       }
-      limit = r.max;
+      limit = Math.min(r.max, this.batch);
       if (result === 'failed') ok = false;
       if (result === 'stop' || result === 'retry') return false;
       for (const e of chunk) owed.delete(e);
@@ -278,15 +333,22 @@ export class Dispatcher {
       for (;;) {
         const reply = await this.o.send(r.path, built.body, this.gzip);
         if (reply.status) this.answered = true;
-        const d = r.otlp ? r.otlp.decide(reply) : decide(reply.status, reply.body, reply.retryAfter, reply.categories);
+        const d = r.otlp ? r.otlp.decide(reply) : decide(reply.status, reply.body, reply.retryAfter, reply.categories, { client: this.o.client, html: reply.html });
         this.o.log.debug(`${r.path} answered ${reply.status} (${d.code})`);
         if (d.action === 'degrade' && this.gzip) {
           this.gzip = false;
           this.o.log.warn('the server refused gzip; sending uncompressed');
           continue;
         }
+        if (d.network) {
+          this.portal = mono() + PORTAL_MS;
+          this.o.log.warn(`${r.path} was answered by something other than ingest (a captive portal or a proxy); the queue is kept`, 'portal');
+          this.schedule(PORTAL_MS);
+          return 'retry';
+        }
         if (d.action === 'drop' || d.action === 'degrade') {
           this.clear(r.cats);
+          if (d.code === 'ok') this.batch = this.o.maxBatchSize || Infinity;
           if (d.code === 'ok') this.commit(built.taken);
           const refused = d.code === 'ok' ? rejected(r, entries, reply.body, this.o.log) : entries;
           this.remove(entries);
@@ -321,6 +383,7 @@ export class Dispatcher {
           return 'retry';
         }
         const network = reply.status === 0;
+        if (network) this.batch = Math.max(1, Math.min(this.batch, entries.length || 1) >> 1);
         const counts = !network || this.o.online?.() !== false;
         let tries = 0;
         for (const e of entries) tries = Math.max(tries, counts ? ++e.tries : e.tries);

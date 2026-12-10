@@ -1,10 +1,11 @@
 {
   "$schema": "https://raw.githubusercontent.com/tasalio/spec/main/schema/tasalio-spec.schema.json",
-  "spec": "1.4.0",
+  "spec": "1.5.0",
   "lib": "tasalio-react-native",
   "runtimes": ["mobile"],
   "capabilities": ["common", "browser", "consent", "config"],
   "skipped": {
-    "granted consent writes the fixed identity cookies": "A mobile app has no cookies; identity reaches the app's API in baggage instead"
+    "granted consent writes the fixed identity cookies": "A mobile app has no cookies; identity reaches the app's API in baggage instead",
+    "optIn with cookielessMode never sends the landing page view once": "A mobile app has no page view to hold: its first screen is sent by the app's navigation, after the decision"
   }
 }

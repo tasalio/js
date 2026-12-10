@@ -1,20 +1,25 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Core, traits as sendTraits } from '../packages/core/src/client';
 import { decide, held, retryAfter } from '../packages/core/src/decide';
+import { isHtml } from '../packages/core/src/http';
 import { Dispatcher, type DispatcherOptions, type Reply, type Send } from '../packages/core/src/dispatcher';
 import { Log } from '../packages/core/src/log';
 import { capture, installNoise, parseStack, type Exception } from '../packages/core/src/errors';
 import * as L from '../packages/core/src/limits';
 import { newScope, newTrace } from '../packages/core/src/scope';
 import { sample } from '../packages/core/src/trace';
-import { clean, reducePath, reduceUrl } from '../packages/core/src/normalize';
+import { clean, reducePage, reducePath, reduceUrl } from '../packages/core/src/normalize';
+import { redactText, sensitive } from '../packages/core/src/redact';
 import { parseTraits } from '../packages/core/src/traits';
 import { fnv } from '../packages/core/src/util';
+import { pattern } from './runner';
 import blocked from '../spec/contracts/blocked-ids.json';
+import bots from '../spec/contracts/bot-user-agents.json';
+import patterns from '../spec/contracts/redact-patterns.json';
+import keys from '../spec/contracts/redacted-keys.json';
 import filter from '../spec/contracts/inbound-filter.json';
 import limits from '../spec/contracts/limits.json';
 import traitNames from '../spec/contracts/reserved-traits.json';
-import node from '../packages/node/tasalio-spec.json';
 import privacy from '../spec/fixtures/privacy.json';
 import responses from '../spec/fixtures/responses.json';
 import sampling from '../spec/fixtures/sampling.json';
@@ -25,33 +30,46 @@ type Case = Record<string, unknown>;
 
 describe('responses.json', () => {
   for (const c of responses.cases as Case[]) {
-    it(String(c['name']), () => {
-      const h = (c['headers'] ?? {}) as Record<string, string>;
-      const get = (k: string) => Object.entries(h).find(([x]) => x.toLowerCase() === k)?.[1];
-      const at = Date.now();
-      const ra = get('retry-after')?.replace(/<<now\+(\d+)s as HTTP-date>>/, (_, s) => new Date(at + Number(s) * 1000).toUTCString());
-      const d = decide(Number(c['status']), c['body'], retryAfter(ra, at), get('x-ratelimit-categories') ?? '');
-      expect(d.action).toBe(c['action']);
-      if (typeof c['wait'] === 'number') expect(Math.abs(d.wait - (c['wait'] as number))).toBeLessThanOrEqual(1);
-      if (c['wait'] === 'escalating') expect(d.wait).toBe(0);
-      if (c['categories']) {
-        const own = c['endpoint'] === '/v1/errors' ? ['error'] : ['event', 'identify'];
-        expect(held(own, d.categories)).toEqual(c['categories']);
-      }
-      if (c['billing'] !== undefined) expect(!!d.billing).toBe(c['billing']);
-    });
+    for (const client of 'fault' in c ? [] : [false, true]) {
+      const want = { ...c, ...(client ? (c['client'] as Case | undefined) : undefined) };
+      it(`${String(c['name'])}${client ? ' (client)' : ''}`, () => {
+        const h = (c['headers'] ?? {}) as Record<string, string>;
+        const get = (k: string) => Object.entries(h).find(([x]) => x.toLowerCase() === k)?.[1];
+        const at = Date.now();
+        const ra = get('retry-after')?.replace(/<<now\+(\d+)s as HTTP-date>>/, (_, s) => new Date(at + Number(s) * 1000).toUTCString());
+        const d = decide(Number(c['status']), c['body'], retryAfter(ra, at), get('x-ratelimit-categories') ?? '', { client, html: isHtml(get('content-type') ?? null) });
+        expect(d.action).toBe(want['action']);
+        if (typeof want['wait'] === 'number') expect(Math.abs(d.wait - (want['wait'] as number))).toBeLessThanOrEqual(1);
+        if (want['wait'] === 'escalating') expect(d.wait).toBe(0);
+        expect(!!d.network).toBe(want['wait'] === 'network');
+        if (c['categories']) {
+          const own = c['endpoint'] === '/v1/errors' ? ['error'] : ['event', 'identify'];
+          expect(held(own, d.categories)).toEqual(c['categories']);
+        }
+        if (c['billing'] !== undefined) expect(!!d.billing).toBe(c['billing']);
+      });
+    }
   }
 });
 
-it('408 is retried like 503, not dropped', () => {
-  expect(decide(408, null, 0)).toMatchObject({ action: 'retry', wait: 10 });
+it('408 is retried like 503, on the local schedule unless a proxy names a wait', () => {
+  expect(decide(408, null, 0)).toMatchObject({ action: 'retry', wait: 0 });
   expect(decide(408, null, 30)).toMatchObject({ action: 'retry', wait: 30 });
+  expect(decide(503, null, 0)).toMatchObject({ action: 'retry', wait: 10 });
 });
 
 describe('privacy.json', () => {
-  const reduce: Record<string, (s: string) => string> = { path: reducePath, url: reduceUrl };
-  const skipped: Record<string, string> = node.skipped;
-  for (const c of privacy.cases as Case[]) (skipped[String(c['name'])] ? it.skip : it)(String(c['name']), () => expect(reduce[String(c['kind'])]!(String(c['in']))).toBe(c['out']));
+  const page = (s: string) => reduceUrl(s, reducePage);
+  const reduce: Record<string, (s: string, c: Case) => unknown> = {
+    path: reducePath,
+    url: (s) => reduceUrl(s),
+    page,
+    screen: page,
+    text: (s, c) => redactText(s, (c['redactValues'] as string[] | undefined) ?? []),
+    key: (s, c) => sensitive(s, (c['redactedKeys'] as string[]).map(pattern)),
+  };
+  for (const c of (privacy.cases as Case[]).filter((c) => c['kind'] !== 'headers'))
+    it(String(c['name']), () => expect(reduce[String(c['kind'])]!(String(c['in']), c)).toBe(c['out'] ?? c['filtered']));
 });
 
 describe('stacks.json', () => {
@@ -113,6 +131,40 @@ it('in_app takes only app schemes: masked, in-app-browser and extension frames a
   });
 });
 
+describe('the error valve (spec section 7.4)', () => {
+  class Valved extends Core {
+    scope = () => scope;
+    actor = () => ({ user_id: `u${n++}` });
+    setUser(): void {}
+    send = async (): Promise<Reply> => ({ status: 202, body: null, retryAfter: 0, categories: '' });
+  }
+  const scope = newScope();
+  let n = 0;
+  const boom = (message: string, type = 'Error') => Object.assign(new Error(message), { name: type, stack: '' });
+
+  it('sends maxErrorsPerMinute of one shape across actors, counts the rest, and opens again a minute later', () => {
+    vi.useFakeTimers({ toFake: ['performance', 'Date'] });
+    const c = new Valved({ key: 'tsl_sk_test', maxErrorsPerMinute: 3 }, 'test', '0', false);
+    const sent = () => Array.from({ length: 5 }, () => capture(c, boom('storm'))).filter(Boolean).length;
+    expect(sent()).toBe(3);
+    expect(capture(c, boom('another shape'))).not.toBe('');
+    vi.advanceTimersByTime(60_000);
+    expect(sent()).toBe(3);
+    vi.useRealTimers();
+  });
+
+  it('a client sends 10 automatic captures of one type, then one every 10 seconds; manual ones are not limited by type', () => {
+    vi.useFakeTimers({ toFake: ['performance', 'Date'] });
+    const c = new Valved({ key: 'tsl_pk_test' }, 'test', '0', true);
+    const auto = (i: number) => capture(c, boom(`auto ${i}`, 'TypeError'), { mechanism: 'onerror', handled: false });
+    expect(Array.from({ length: 15 }, (_, i) => auto(i)).filter(Boolean)).toHaveLength(10);
+    expect(capture(c, boom('by hand', 'TypeError'))).not.toBe('');
+    vi.advanceTimersByTime(10_000);
+    expect([auto(20), auto(21)].filter(Boolean)).toHaveLength(1);
+    vi.useRealTimers();
+  });
+});
+
 describe('tracestate threshold', () => {
   it('is OpenTelemetry\'s rejection threshold without trailing zeros', () => {
     const ts = (rate: number) => sample(newTrace(), rate).ts;
@@ -138,6 +190,14 @@ describe('contracts', () => {
     expect(L.DENY_MESSAGES).toEqual(filter.denyMessageSubstrings);
     expect(L.NON_APP_SCHEMES).toEqual(filter.nonAppFrameSchemes);
     expect(L.BROWSER_NOISE.map(String)).toEqual(filter.browserNoisePatterns);
+    expect(L.SENSITIVE).toEqual(keys.keys);
+    expect(L.BOTS).toEqual(bots.substrings);
+  });
+  it('the value patterns are the contract\'s', () => {
+    expect(L.REDACT.map(([re, replace, check]) => ({ pattern: re.source, flags: re.flags.replace('g', ''), replace, ...(check ? { check } : {}) }))).toEqual(
+      patterns.patterns.map((p: Case) => ({ pattern: new RegExp(String(p['pattern']), String(p['flags'] ?? '')).source, flags: String(p['flags'] ?? ''), replace: p['replace'], ...(p['check'] ? { check: p['check'] } : {}) })),
+    );
+    expect(L.REDACT_MIN_BYTES).toBe(patterns.minBytes);
   });
 });
 
@@ -148,8 +208,7 @@ describe('dispatcher', () => {
   const event = (pad = 0) => JSON.stringify({ name: 'e', timestamp: new Date().toISOString(), p: 'x'.repeat(pad) });
 
   it('caps the queue in bytes, oldest events first, errors kept', () => {
-    const d = make(async () => reply(202));
-    d.maxBytes = 10_000;
+    const d = make(async () => reply(202), { maxQueueBytes: 10_000 });
     d.push('error', event(3000));
     for (let i = 0; i < 10; i++) d.push('event', event(1000));
     expect(d.bytes).toBeLessThanOrEqual(10_000);
@@ -157,8 +216,7 @@ describe('dispatcher', () => {
   });
 
   it('a log flood fills only the log queue: events, identifies and errors stay', () => {
-    const d = make(async () => reply(202), { maxQueueSize: 10 });
-    d.maxBytes = 10_000;
+    const d = make(async () => reply(202), { maxQueueSize: 10, maxQueueBytes: 10_000 });
     d.routes.push({ path: '/v1/logs', cats: ['log'], max: 1000, q: [] });
     d.push('event', event());
     d.push('identify', event());
@@ -193,7 +251,7 @@ describe('dispatcher', () => {
     expect(d.size).toBe(0);
     d.push('event', event());
     await d.flush();
-    const wait = (d as unknown as { until: Map<string, number> }).until.get('event')! - Date.now();
+    const wait = (d as unknown as { until: Map<string, number> }).until.get('event')! - performance.now();
     expect(wait).toBeGreaterThan(4500);
   });
 });

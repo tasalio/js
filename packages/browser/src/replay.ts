@@ -37,17 +37,21 @@ const rate = (...v: unknown[]) => {
 };
 const list = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s !== '').slice(0, 30) : []);
 const glob = (p: string) => new RegExp(`^${p.toLowerCase().replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
-/** The selectors as one, or the first that the browser refuses: masking must never silently lose a rule. */
-const selectors = (...parts: unknown[]): string | { bad: string } => {
-  const all = parts.flatMap((p) => (Array.isArray(p) ? list(p) : typeof p === 'string' && p ? [p] : []));
-  for (const s of all) {
-    try {
-      document.querySelector(s);
-    } catch {
-      return { bad: s };
-    }
-  }
-  return all.join(',');
+/** The selectors the browser takes, as one, and those it refuses. */
+const selectors = (...parts: unknown[]): { ok: string; bad: string[] } => {
+  const bad: string[] = [];
+  const ok = parts
+    .flatMap((p) => (Array.isArray(p) ? list(p) : typeof p === 'string' && p ? [p] : []))
+    .filter((s) => {
+      try {
+        document.querySelector(s);
+        return true;
+      } catch {
+        bad.push(s);
+        return false;
+      }
+    });
+  return { ok: ok.join(','), bad };
 };
 
 /**
@@ -63,18 +67,22 @@ export const replay = (options: ReplayOptions = {}): Integration => ({
       await c.ready;
       const r: Props = isObj(c.remote['replay']) ? c.remote['replay'] : {};
       const services = isObj(c.remote['services']) ? c.remote['services'] : {};
+      // A prerendered page is recorded once someone sees it.
+      if ((document as { prerendering?: boolean }).prerendering) await new Promise((r) => document.addEventListener('prerenderingchange', r, { once: true }));
       const session = c.actor().session_id;
       if (ended || stop || !c.d || !session || r['enabled'] === false || services['replay'] === false || typeof CompressionStream !== 'function') return;
       const block = selectors('.tsl-block', options.blockSelector, r['block_selectors']);
       const mask = selectors('.tsl-mask', options.maskSelector, r['mask_selectors']);
       const unmask = selectors('.tsl-unmask', r['unmask_selectors']);
-      for (const s of [block, mask, unmask]) if (typeof s !== 'string') return c.log.warn(`replay is off: the selector "${s.bad}" is not valid CSS here, so masking could not be kept`);
+      // A mask that does not apply would leak what it was meant to hide; an unmask that does not apply hides a little more.
+      for (const s of [block, mask]) if (s.bad.length) return c.log.warn(`replay is off: the selector "${s.bad[0]}" is not valid CSS here, so masking could not be kept`);
+      if (unmask.bad.length) c.log.warn(`replay: the unmask selector "${unmask.bad[0]}" is not valid CSS here and was skipped`);
       const settings: ReplaySettings = {
         minimumMs: typeof options.minimumDurationMs === 'number' ? options.minimumDurationMs : typeof r['minimum_duration_ms'] === 'number' ? r['minimum_duration_ms'] : 5000,
         maskAllText: options.maskAllText ?? r['mask_all_text'] === true,
-        block: block as string,
-        mask: mask as string,
-        unmask: unmask as string,
+        block: block.ok,
+        mask: mask.ok,
+        unmask: unmask.ok,
         excluded: list(r['excluded_pages']).map(glob),
         included: list(r['included_pages']).map(glob),
         triggers: list(r['trigger_events']),

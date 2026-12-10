@@ -1,22 +1,15 @@
-import { MAX_DEPTH, MAX_PROPS, MAX_STRING, SENSITIVE } from './limits';
+import { MAX_DEPTH, MAX_PROPS, MAX_STRING } from './limits';
+import { FILTERED, sensitive, type KeyEntry } from './redact';
 import { attempt, cut, isObj, str, type Props } from './util';
 
-export const FILTERED = '[Filtered]';
+export { FILTERED, sensitive };
 const UNSAFE = ['__proto__', 'constructor', 'prototype'];
 
 export interface Bounds {
-  readonly redact: readonly string[];
+  readonly redact: readonly KeyEntry[];
   readonly string?: number;
   readonly depth?: number;
   readonly keys?: number;
-}
-
-const words = (s: string) => ` ${s.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[\s_.-]+/).filter(Boolean).join(' ')} `;
-
-/** A key matches an entry when the entry's words appear in it as a run: `user_token`, not `author` (spec section 19). */
-export function sensitive(key: string, extra: readonly string[]): boolean {
-  const k = words(key);
-  return [...SENSITIVE, ...extra].some((s) => s.trim() !== '' && k.includes(words(s)));
 }
 
 /** A path without query and fragment, each id, email or token segment as `*` (spec section 19). */
@@ -30,10 +23,21 @@ export const reducePath = (path: string): string =>
     })
     .join('/');
 
+/** A page or screen path in a client: tokens and emails go, short numeric ids stay (spec section 19.4). */
+export const reducePage = (path: string): string =>
+  path
+    .split(/[?#]/)[0]!
+    .split('/')
+    .map((s) => {
+      const d = attempt(() => decodeURIComponent(s), s);
+      return d.includes('@') || (d.length >= 16 && /\d|^[\da-f-]+$/i.test(d)) ? '*' : s;
+    })
+    .join('/');
+
 /** A URL without userinfo, query and fragment, its path reduced. */
-export function reduceUrl(url: string): string {
+export function reduceUrl(url: string, path = reducePath): string {
   const m = /^([a-z][a-z\d+.-]*:\/\/)(?:[^@/?#]*@)?([^/?#]*)(.*)$/is.exec(url);
-  return m ? m[1]! + m[2]! + reducePath(m[3]!) : reducePath(url);
+  return m ? m[1]! + m[2]! + path(m[3]!) : path(url);
 }
 
 function keysOf(v: object): string[] {
@@ -97,6 +101,9 @@ function shape(v: unknown, depth: number, b: Bounds, path: Set<unknown>, budget:
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString();
   if (v instanceof Error) return cut(`${v.name}: ${v.message}`, b.string ?? MAX_STRING);
   const o = v as object;
+  // Only plain data is walked: an instance's getters, toJSON and toString are the app's code (spec section 14).
+  const proto = attempt(() => Object.getPrototypeOf(o) as object | null, null);
+  if (proto && proto !== Object.prototype && !Array.isArray(o)) return typeName(proto);
   if (path.has(o)) return '[Circular]';
   if (depth >= (b.depth ?? MAX_DEPTH) || budget.n <= 0) return Array.isArray(o) ? `[Array(${o.length})]` : '[Object]';
   path.add(o);
@@ -115,6 +122,16 @@ function shape(v: unknown, depth: number, b: Bounds, path: Set<unknown>, budget:
     return out;
   } finally {
     path.delete(o);
+  }
+}
+
+function typeName(proto: object): string {
+  try {
+    const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')?.value as { name?: unknown } | undefined;
+    const name = ctor && Object.getOwnPropertyDescriptor(ctor, 'name')?.value;
+    return typeof name === 'string' && name ? `[${cut(name, 100)}]` : '[Object]';
+  } catch {
+    return '[Object]';
   }
 }
 

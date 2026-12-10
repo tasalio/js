@@ -1,4 +1,4 @@
-import { identify as coreIdentify, track as coreTrack, traits } from '@tasalio/core/client';
+import { identify as coreIdentify, track as coreTrack, traits, type CallOptions } from '@tasalio/core/client';
 import { setConsent } from '@tasalio/core/device';
 import { capture, captureMessage as coreMessage, type Hint } from '@tasalio/core/errors';
 import type { Breadcrumb, EventName, EventProps, Integration } from '@tasalio/core/options';
@@ -52,9 +52,12 @@ export function getClient(): BrowserClient | undefined {
   return G.__tasalio__;
 }
 
-export function track<N extends EventName>(name: N, properties?: EventProps<N>): void {
+/** What one `track` call may set: `eventId` (a UUID) and `timestamp`, sent as given so a retried call is one event. */
+export type TrackOptions = Pick<CallOptions, 'eventId' | 'timestamp'>;
+
+export function track<N extends EventName>(name: N, properties?: EventProps<N>, options?: TrackOptions): void {
   const c = get();
-  if (c) coreTrack(c, name, properties);
+  if (c) coreTrack(c, name, properties, options);
 }
 
 /** A page view sent by hand, for routers the SDK cannot see. */

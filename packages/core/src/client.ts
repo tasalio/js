@@ -1,11 +1,12 @@
-import { Dispatcher, type Category, type Reply } from './dispatcher';
-import { MAX_PROPS } from './limits';
+import { Dispatcher, type Category, type Entry, type Reply } from './dispatcher';
+import { MAX_PROPS, MAX_STRING, SLACK } from './limits';
 import { Log } from './log';
-import { clean, FILTERED, sensitive } from './normalize';
+import { clean } from './normalize';
+import { scrub, type KeyEntry } from './redact';
 import { COMMON, patterns, resolve, type CommonOptions, type Integration, type Pattern } from './options';
 import type { Scope } from './scope';
 import { describeDrop, parseTraits, validId } from './traits';
-import { iso, isObj, mono, sampled, str, uuid, within, type Props } from './util';
+import { bytes, iso, isObj, mono, sampled, str, uuid, within, type Props } from './util';
 
 export interface Actor {
   user_id?: string;
@@ -34,8 +35,8 @@ export const DEFAULTS = {
   key: '', host: 'https://in.tasalio.com', enabled: true, environment: 'production',
   errors: true, events: true, logs: true, traces: true,
   errorSampleRate: 1, eventSampleRate: 1, tracesSampleRate: 1,
-  flushAt: 20, flushIntervalMs: 5000, maxQueueSize: 1000, requestTimeoutMs: 10_000, shutdownTimeoutMs: 2000,
-  redactedKeys: [] as string[], ignoreErrors: [] as Pattern[], integrations: [] as Integration[],
+  flushAt: 20, flushIntervalMs: 5000, maxQueueSize: 1000, maxQueueBytes: 0, maxBatchSize: 0, requestTimeoutMs: 10_000, shutdownTimeoutMs: 2000, maxErrorsPerMinute: 100,
+  redactedKeys: [] as KeyEntry[], redactValues: [] as string[], ignoreErrors: [] as Pattern[], integrations: [] as Integration[],
   defaultIntegrations: true, tracePropagationTargets: [] as Pattern[],
 };
 
@@ -50,7 +51,9 @@ export abstract class Core {
   log = new Log();
   readonly o: Resolved;
   d?: Dispatcher;
-  redact: string[];
+  redact: KeyEntry[];
+  /** Literals that never leave: `redactValues` and the SDK's own key (spec section 19.3). */
+  secrets: string[] = [];
   ignore: Pattern[];
   targets: Pattern[];
   closed?: Promise<boolean>;
@@ -61,6 +64,8 @@ export abstract class Core {
   /** One failure seen by two handlers is reported once; one shape repeated within 5 s is counted, not sent (spec section 7.4). */
   readonly seen = new WeakSet<object>();
   readonly recent = new Map<string, number>();
+  /** The error valve: per shape, and in a client per type of automatic capture, what was sent and since when. */
+  readonly valve = new Map<string, [sent: number, since: number]>();
   private listeners = new Map<string, Listener[]>();
   private teardowns = new Map<string, (() => void) | void>();
   private tokens = new Map<Category, [left: number, at: number]>();
@@ -77,11 +82,12 @@ export abstract class Core {
     if (isObj(opts['logger'])) this.log = new Log(opts['debug'] === true, opts['logger'] as never);
     this.o = resolve(input, { ...COMMON, ...schema }, { ...DEFAULTS, ...defaults }, this.log) as unknown as Resolved;
     this.log.verbose = this.o.debug;
-    this.redact = patterns(this.o.redactedKeys, this.log, 'redactedKeys').filter((p): p is string => typeof p === 'string');
+    this.redact = patterns(this.o.redactedKeys, this.log, 'redactedKeys');
     this.ignore = patterns(this.o.ignoreErrors, this.log, 'ignoreErrors');
     this.targets = patterns(this.o.tracePropagationTargets, this.log, 'tracePropagationTargets');
     if (!this.o.enabled) return;
     const key = this.o.key;
+    this.secrets = [...(Array.isArray(this.o.redactValues) ? this.o.redactValues : []), key].filter((v): v is string => typeof v === 'string' && bytes(v) >= 8);
     if (!key) {
       this.log.error('no key (option `key` or TASALIO_KEY): nothing is sent');
       return;
@@ -96,18 +102,19 @@ export abstract class Core {
     }
     if (!/^[a-z0-9:/.\-[\]]+$/i.test(this.o.host) && !this.o.host.startsWith('/')) this.log.warn(`host "${this.o.host}" is not an address`);
     this.o.host = this.o.host.replace(/\/+$/, '');
-    const context = JSON.stringify({ $lib: lib, $lib_version: version, $spec: '1.4.0', $environment: this.o.environment, ...(this.o.release ? { $release: this.o.release } : {}) });
+    const context = JSON.stringify({ $lib: lib, $lib_version: version, $spec: '1.5.0', $environment: this.o.environment, ...(this.o.release ? { $release: this.o.release } : {}) });
     this.d = new Dispatcher({
       send: (path, body, gzip) => this.send(path, body, gzip),
       log: this.log,
       maxQueueSize: this.o.maxQueueSize,
       context,
       online: () => this.online(),
-      changed: () => this.queueChanged(),
+      changed: (gone) => this.queueChanged(gone),
       sentAt: client,
+      client,
+      maxBatchSize: this.o.maxBatchSize,
+      maxQueueBytes: this.o.maxQueueBytes || (client ? 1 << 20 : 1 << 24),
     });
-    // A client queue is persisted in the app's own storage, which it shares with the app.
-    if (client) this.d.maxBytes = 1 << 20;
   }
 
   /** Installs integrations and asks for remote config. Called by the runtime once it is ready. */
@@ -130,7 +137,7 @@ export abstract class Core {
     return true;
   }
   changed(_scope: Scope): void {}
-  queueChanged(): void {}
+  queueChanged(_gone?: Entry): void {}
   online(): boolean {
     return true;
   }
@@ -145,7 +152,7 @@ export abstract class Core {
   }
 
   clean(v: unknown, keys = MAX_PROPS): Props {
-    return clean(v, { redact: this.redact, keys });
+    return clean(v, { redact: this.redact, keys, string: MAX_STRING + SLACK });
   }
 
   on(name: 'error' | 'event' | 'breadcrumb' | 'consent' | 'flush' | string, fn: Listener): () => void {
@@ -207,6 +214,7 @@ export abstract class Core {
     }
     let s: string;
     try {
+      r = scrub(this, category, r);
       s = JSON.stringify(r);
     } catch (error) {
       this.log.warn(`a record could not be serialised, dropped: ${str(error)}`, 'json');
@@ -235,7 +243,7 @@ export abstract class Core {
     if (this.closed || this.d.stopped) return Promise.resolve(false);
     const also: Promise<unknown>[] = [];
     this.emit('flush', also);
-    const p = Promise.all([this.d.flush(), ...also]).then(([ok]) => ok);
+    const p = Promise.all([this.d.flush(true), ...also]).then(([ok]) => ok);
     return typeof timeoutMs === 'number' && timeoutMs >= 0 ? within(p, timeoutMs, false) : p;
   }
 
@@ -249,7 +257,7 @@ export abstract class Core {
       if (d.stopped) return false;
       const also: Promise<unknown>[] = [];
       this.emit('flush', also);
-      const ok = await within(Promise.all([d.flush(), ...also]).then(([sent]) => sent), typeof timeoutMs === 'number' && timeoutMs >= 0 ? timeoutMs : this.o.shutdownTimeoutMs, false);
+      const ok = await within(Promise.all([d.flush(true), ...also]).then(([sent]) => sent), typeof timeoutMs === 'number' && timeoutMs >= 0 ? timeoutMs : this.o.shutdownTimeoutMs, false);
       for (const r of d.routes) for (const e of r.q) d.count('send_error', e.c);
       if (d.size) this.log.warn(`${d.size} record(s) unsent at close`);
       d.stopped = true;
@@ -263,9 +271,16 @@ export interface CallOptions {
   deviceId?: unknown;
   sessionId?: unknown;
   timestamp?: unknown;
+  /** A UUID the caller chose, so a retried call is one record (spec section 3). */
+  eventId?: unknown;
 }
 
-export function track(c: Core, name: unknown, properties?: unknown, options?: unknown, internal = false): void {
+const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+export const eventId = (given: unknown): string => (typeof given === 'string' && UUID.test(given) ? given.toLowerCase() : uuid());
+export const stamp = (t: unknown): string => (t instanceof Date && !Number.isNaN(t.getTime()) ? t.toISOString() : typeof t === 'number' && Number.isFinite(t) ? iso(t) : iso());
+
+/** `landed` is the context of a record captured earlier than it is sent, such as the landing page view held for consent. */
+export function track(c: Core, name: unknown, properties?: unknown, options?: unknown, internal = false, landed?: Props): void {
   c.guard('track', () => {
     const d = c.d;
     if (!d || !c.o.events) return;
@@ -281,21 +296,18 @@ export function track(c: Core, name: unknown, properties?: unknown, options?: un
       c.log.warn(`"${name}" not sent: invalid user or device id`);
       return d.count('invalid', 'event');
     }
-    const context = { ...c.context(scope), ...(scope.route ? { $route: scope.route } : {}) };
+    const context = landed ?? { ...c.context(scope), ...(scope.route ? { $route: scope.route } : {}) };
     const payload = c.clean({ ...scope.props, ...(isObj(properties) ? properties : {}) }, MAX_PROPS - Object.keys(context).length - 5);
-    const record: Props = { name, event_id: uuid(), timestamp: stamp(call['timestamp']), ...who, payload, context };
+    const record: Props = { name, event_id: eventId(call['eventId']), timestamp: stamp(call['timestamp']), ...who, payload, context };
     c.submit('event', record, c.o.beforeTrack, c.o.eventSampleRate, who.user_id ?? who.device_id);
   });
 }
-
-const stamp = (t: unknown): string => (t instanceof Date && !Number.isNaN(t.getTime()) ? t.toISOString() : typeof t === 'number' ? iso(t) : iso());
 
 /** Sends set, setOnce and unset exactly as given, never merged with earlier calls (spec section 5). */
 export function traits(c: Core, user: string | undefined, ops: { $set?: unknown; $set_once?: unknown; $unset?: unknown }, call?: unknown): void {
   const d = c.d;
   if (!d) return;
   const parsed = parseTraits(ops);
-  for (const m of [parsed.set, parsed.setOnce]) for (const k of Object.keys(m)) if (sensitive(k, c.redact)) m[k] = FILTERED;
   for (const drop of parsed.drops) c.log.warn(describeDrop(drop), `trait ${drop.code}`);
   const nulls = [ops.$set, ops.$set_once].flatMap((m) => (isObj(m) ? Object.keys(m).filter((k) => m[k] === null) : []));
   if (nulls.length) c.log.warn(`null traits refused (${nulls}); use unsetTraits`);

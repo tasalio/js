@@ -5,6 +5,7 @@ import { timer } from './util';
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 const NONE: Reply = { status: 0, body: null, retryAfter: 0, categories: '' };
+export const isHtml = (type: string | null | undefined): boolean => /^\s*text\/html\b/i.test(type ?? '');
 
 /**
  * One request under one deadline that covers compression, the request and reading the body (spec 15.2).
@@ -28,7 +29,7 @@ export async function post(fetch: Fetch, url: string, init: RequestInit, timeout
     } catch {
       // a body that is not JSON carries no code
     }
-    return { status: res.status, body, retryAfter: retryAfter(res.headers.get('retry-after')), categories: res.headers.get('x-ratelimit-categories') ?? '' };
+    return { status: res.status, body, retryAfter: retryAfter(res.headers.get('retry-after')), categories: res.headers.get('x-ratelimit-categories') ?? '', html: isHtml(res.headers.get('content-type')) };
   })().catch(() => NONE);
   try {
     return await Promise.race([attempt, deadline]);

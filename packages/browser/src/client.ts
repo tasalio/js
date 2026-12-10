@@ -1,10 +1,13 @@
 import { remoteConfig } from '@tasalio/core/config';
 import { DEVICE_DEFAULTS, DeviceClient, type DeviceOptions, type Saved } from '@tasalio/core/device';
+import type { Entry } from '@tasalio/core/dispatcher';
+import { BOTS } from '@tasalio/core/limits';
+import { reducePage, reduceUrl } from '@tasalio/core/normalize';
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import type { Integration } from '@tasalio/core/options';
 import { nativeFetch } from '@tasalio/core/patch';
-import { attempt, cut, fnv, now, timer, uuid, type Props } from '@tasalio/core/util';
-import { peek as stored, stores, type Persistence } from './storage';
+import { attempt, cut, fnv, now, str, timer, uuid, type Props } from '@tasalio/core/util';
+import { decide, peek as stored, stores, type Persistence } from './storage';
 import { VERSION } from './version';
 
 export type { Consent } from '@tasalio/core/device';
@@ -20,20 +23,22 @@ export interface BrowserOptions extends DeviceOptions {
   autocapture?: boolean;
   /** Drop events from crawlers and automated browsers (errors are kept). Default `true`. */
   filterBots?: boolean;
+  /** User-Agent substrings added to the built-in crawler list. */
+  botUserAgents?: string[];
+  /** Rewrites the page URL every record carries, after the SDK reduced it; return it unchanged to keep it. */
+  pageUrl?: (url: string) => string;
 }
 
-const SCHEMA = { respectDoNotTrack: 'b', crossSubdomainCookie: 'b', autocapture: 'b' } as const;
+const SCHEMA = { respectDoNotTrack: 'b', crossSubdomainCookie: 'b', autocapture: 'b', pageUrl: 'f' } as const;
 
-/** The page's address as records carry it: origin and path, plus the route of a hash router (`#/users/42`). */
-export const here = (): string => location.origin + location.pathname + (/^#!?\//.test(location.hash) ? location.hash.split('?')[0] : '');
+/** The page's address, reduced (spec section 19.4): origin and path without tokens and emails, plus the route of a hash router (`#/users/42`). */
+export const here = (): string => reduceUrl(location.origin + location.pathname, reducePage) + (/^#!?\//.test(location.hash) ? `#${reducePage(location.hash.slice(1))}` : '');
 
 /** At most 255 UTF-8 bytes, ingest's limit for a context string, never ending inside a character or a %XX escape. */
 const fit = (s: string): string => {
   const out = cut(s, 255);
   return out === s ? s : out.replace(/%[\da-f]?$/i, '');
 };
-
-const BOT = /bot|crawl|spider|slurp|headless|phantom|selenium|puppeteer|playwright|lighthouse|pingdom|prerender|facebookexternalhit|ahrefs|semrush|yandex|petalbot|bytespider/i;
 
 /** One page's client: persisted identity, consent, the page scope and a queue that survives a reload. */
 export class BrowserClient extends DeviceClient {
@@ -49,10 +54,16 @@ export class BrowserClient extends DeviceClient {
   tab = '';
   private dnt = false;
   private saving?: ReturnType<typeof setTimeout>;
+  private ignored = false;
+  private bot = false;
+  /** The page context as last built, and the address it was built for. */
+  private ctx: [href: string, context: Props] = ['', {}];
+  /** The page before this one, for `$referrer` after a route change. */
+  previous = '';
 
   constructor(options: unknown, defaults: Integration[]) {
     super(options, 'tasalio-browser', VERSION, true, SCHEMA, {
-      ...DEVICE_DEFAULTS, persistence: 'localStorage+cookie', filterBots: true,
+      ...DEVICE_DEFAULTS, persistence: 'localStorage+cookie', filterBots: true, botUserAgents: [] as string[], maxBatchSize: 100,
     });
     if (!this.d || typeof window === 'undefined') {
       this.d = undefined;
@@ -60,13 +71,20 @@ export class BrowserClient extends DeviceClient {
     }
     this.fetch = (this.o.transport as Fetch | undefined) ?? nativeFetch();
     this.dnt = !!(this.o['respectDoNotTrack'] && ((navigator as { globalPrivacyControl?: boolean }).globalPrivacyControl || navigator.doNotTrack === '1'));
+    const ua = attempt(() => navigator.userAgent.toLowerCase(), '');
+    const bots = [...BOTS, ...(Array.isArray(this.o['botUserAgents']) ? (this.o['botUserAgents'] as unknown[]) : [])];
+    this.bot = !!this.o['filterBots'] && (!!navigator.webdriver || bots.some((b) => typeof b === 'string' && b !== '' && ua.includes(b.toLowerCase())));
+    if (this.bot) this.log.warn('a crawler or an automated browser: no events are sent, errors still are');
     this.begin(this.dnt ? '0' : stored('tsl_consent'));
-    addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && this.hidden());
+    addEventListener('visibilitychange', () => (document.visibilityState === 'hidden' ? this.hidden() : this.d?.online()));
     addEventListener('pagehide', () => this.hide());
-    addEventListener('pageshow', (e) => e.persisted && (this.mark(), this.props()));
-    addEventListener('storage', (e) => (e.key === 'tsl_props' || e.key === null) && this.props());
+    addEventListener('pageshow', (e) => e.persisted && (this.mark(), this.props(), this.d?.online()));
+    addEventListener('storage', (e) => {
+      this.stale();
+      if (e.key === 'tsl_props' || e.key === null) this.props();
+    });
     addEventListener('online', () => this.d?.online());
-    this.ready = remoteConfig(this, (url) => this.fetch(url, { credentials: 'omit', headers: this.auth() })).then((body) => void (this.remote = body));
+    this.ready = remoteConfig(this, (url) => this.fetch(this.keyed(url), { credentials: 'omit', referrerPolicy: 'strict-origin' })).then((body) => void (this.remote = body));
     this.start(defaults);
   }
 
@@ -78,31 +96,70 @@ export class BrowserClient extends DeviceClient {
     return stores(this.o['persistence'] as Persistence, this.o['crossSubdomainCookie'] as boolean);
   }
 
-  allowed(kind: 'event' | 'error'): boolean {
-    return super.allowed(kind) && (kind === 'error' || (!stored('tsl_ignore') && !(this.o['filterBots'] && (navigator.webdriver || BOT.test(navigator.userAgent)))));
+  sync(): boolean {
+    const read = super.sync();
+    if (read) this.ignored = !!stored('tsl_ignore');
+    return read;
   }
 
-  context(): Props {
-    const out: Props = { $current_url: here() };
+  allowed(kind: 'event' | 'error'): boolean {
+    if (!super.allowed(kind)) return false;
+    if (kind === 'error' || !(this.ignored || this.bot)) return true;
+    this.d?.count('event_processor', 'event');
+    return false;
+  }
+
+  decided(value: '0' | '1'): void {
+    if (this.s) this.s.ids.set('tsl_consent', value);
+    else decide(this.o['persistence'] as Persistence, value);
+  }
+
+  /** The page URL records carry: reduced, then through the app's `pageUrl`, whose failure costs only its change. */
+  url(): string {
+    const url = here();
+    const hook = this.o['pageUrl'];
+    if (typeof hook !== 'function') return url;
     try {
-      if (document.referrer) {
-        const ref = new URL(document.referrer);
-        out['$referrer'] = ref.origin + ref.pathname;
-        out['$referring_domain'] = ref.hostname;
-      }
-      new URLSearchParams(location.search).forEach((v, k) => {
-        if (/^utm_(source|medium|campaign|term|content)$/.test(k)) out[k] = v;
-      });
-    } catch {
-      // an unparseable referrer or query is left out
+      const out = (hook as (u: string) => unknown)(url);
+      return typeof out === 'string' ? out : url;
+    } catch (error) {
+      this.log.warn(`pageUrl threw; the SDK's own URL is used: ${str(error)}`, 'pageUrl');
+      return url;
     }
+  }
+
+  /** A route change: the page left becomes the next one's `$referrer` (spec section 8). */
+  moved(): void {
+    this.previous = str(this.ctx[1]['$current_url'] ?? '');
+    this.ctx = ['', {}];
+  }
+
+  /** Built once per address, not per record: the referrer, the campaign and the time zone do not change under a page. */
+  context(): Props {
+    if (this.ctx[0] !== location.href) {
+      const out: Props = { $current_url: this.url() };
+      try {
+        const referrer = this.previous || document.referrer;
+        if (referrer) {
+          const ref = new URL(referrer);
+          out['$referrer'] = this.previous || reduceUrl(ref.origin + ref.pathname, reducePage);
+          out['$referring_domain'] = ref.hostname;
+        }
+        new URLSearchParams(location.search).forEach((v, k) => {
+          if (/^utm_(source|medium|campaign|term|content)$/.test(k)) out[k] = v;
+        });
+        out['$timezone'] = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      } catch {
+        // an unparseable referrer or query, or no Intl, is left out
+      }
+      out['$screen_width'] = screen.width;
+      out['$screen_height'] = screen.height;
+      out['$browser_language'] = navigator.language;
+      for (const [k, v] of Object.entries(out)) if (typeof v === 'string') out[k] = fit(v);
+      this.ctx = [location.href, out];
+    }
+    const out: Props = { ...this.ctx[1], $viewport_width: innerWidth, $viewport_height: innerHeight };
     if (this.pv) out['$pageview_id'] = this.pv;
-    out['$viewport_width'] = innerWidth;
-    out['$viewport_height'] = innerHeight;
-    out['$screen_width'] = screen.width;
-    out['$screen_height'] = screen.height;
-    out['$browser_language'] = navigator.language;
-    for (const [k, v] of Object.entries(out)) if (typeof v === 'string') out[k] = fit(v);
     return out;
   }
 
@@ -110,22 +167,23 @@ export class BrowserClient extends DeviceClient {
     return navigator.onLine !== false;
   }
 
-  auth(): Record<string, string> {
-    return { Authorization: `Bearer ${this.o.key}` };
+  /** A URL on ingest with the publishable key as `?_k=`, the one way a browser request stays a simple request (spec section 15.2). */
+  keyed(url: string, gzipped = false): string {
+    return `${url}${url.includes('?') ? '&' : '?'}_k=${encodeURIComponent(this.o.key)}${gzipped ? '&compression=gzip' : ''}`;
   }
 
   /**
-   * The key in `Authorization`, which costs one preflight that ingest lets the browser cache (spec section 15.2).
-   * A hidden page skips gzip, which is asynchronous and may not finish before the page is frozen.
+   * A simple request: `text/plain`, the key and the compression in the query and no other header, so the
+   * browser sends no preflight. A page on its way out skips gzip, which is asynchronous and may not finish in time.
    */
-  async send(path: string, body: string, compress: boolean) {
-    const zipped = compress && body.length >= 1024 && document.visibilityState !== 'hidden' ? await gzip(body) : null;
-    return post(this.fetch, this.o.host + path, { body: zipped ?? body, headers: { ...this.auth(), 'Content-Type': 'text/plain', ...(zipped ? { 'Content-Encoding': 'gzip' } : {}) } }, this.o.requestTimeoutMs);
+  async send(path: string, body: string, compress: boolean, keepalive = false) {
+    const zipped = compress && body.length >= 1024 && !keepalive && document.visibilityState !== 'hidden' ? await gzip(body) : null;
+    return post(this.fetch, this.keyed(this.o.host + path, !!zipped), { body: zipped ?? body, headers: { 'Content-Type': 'text/plain' }, referrerPolicy: 'strict-origin', ...(keepalive ? { keepalive } : {}) }, this.o.requestTimeoutMs);
   }
 
-  /** `sendBeacon` outlives the page but sets no headers, so the publishable key rides in `?_k=`. Never past a custom transport. */
+  /** `sendBeacon` outlives the page. Never past a custom transport. */
   beacon(path: string, body: BodyInit): boolean {
-    return !this.o.transport && attempt(() => navigator.sendBeacon(`${this.o.host}${path}?_k=${encodeURIComponent(this.o.key)}`, body), false);
+    return !this.o.transport && attempt(() => navigator.sendBeacon(this.keyed(this.o.host + path), body), false);
   }
 
   /** Hidden is often not the end (another tab, another app): report engagement, then the usual flush, which retries. */
@@ -138,39 +196,42 @@ export class BrowserClient extends DeviceClient {
   }
 
   /**
-   * The page is going: send everything not already on its way at once, by `sendBeacon` in chunks while the
-   * browser takes them. What it refuses goes by `fetch` and stays queued, and persisted, until ingest accepts
-   * it; a next page sends what this one could not, and ingest drops a repeated `event_id`. Holds and a
-   * stopped client are honoured as ever.
+   * The page is going: send what fits in 48 KiB at once, errors first, by `sendBeacon` or a `keepalive`
+   * request (the browser's quota for those is 64 KiB, shared with the page), without waiting for a request
+   * in flight. The rest stays persisted for the next page, and ingest drops a repeated `event_id`. Holds
+   * and a stopped client are honoured as ever.
    */
   hide(): void {
     this.guard('page hide', () => {
       this.emit('hide');
       const d = this.d;
       if (!d || this.closed || d.stopped) return;
+      let room = 49_152;
       for (const r of d.routes) {
         if (r.otlp || d.isHeld(r.cats)) continue;
-        let rest = r.q.filter((e) => !d.inflight.has(e)).slice(0, r.max);
-        do {
-          let n = 0;
-          for (let size = 2000; n < rest.length && size + rest[n]!.n <= 60_000; ) size += rest[n++]!.n;
-          const chunk = rest.slice(0, n || rest.length);
-          rest = rest.slice(chunk.length);
-          const { body, taken } = d.body(r, chunk);
-          if (!chunk.length && !taken) break;
-          if (this.beacon(r.path, body)) {
-            d.remove(chunk);
-            d.commit(taken);
-            continue;
-          }
-          for (const e of chunk) d.inflight.add(e);
-          void this.send(r.path, body, false).then((reply) => {
-            for (const e of chunk) d.inflight.delete(e);
-            if (reply.status < 200 || reply.status > 299) return;
-            d.remove(chunk);
-            d.commit(taken);
-          });
-        } while (rest.length);
+        const chunk: Entry[] = [];
+        let size = 2000;
+        for (const e of r.q) {
+          if (d.inflight.has(e)) continue;
+          if (chunk.length >= r.max || size + e.n > room) break;
+          chunk.push(e);
+          size += e.n;
+        }
+        const { body, taken } = d.body(r, chunk);
+        if (!chunk.length && !taken) continue;
+        room -= size;
+        if (this.beacon(r.path, body)) {
+          d.remove(chunk);
+          d.commit(taken);
+          continue;
+        }
+        for (const e of chunk) d.inflight.add(e);
+        void this.send(r.path, body, false, true).then((reply) => {
+          for (const e of chunk) d.inflight.delete(e);
+          if (reply.status < 200 || reply.status > 299 || reply.html) return;
+          d.remove(chunk);
+          d.commit(taken);
+        });
       }
       this.save();
     });
@@ -185,17 +246,16 @@ export class BrowserClient extends DeviceClient {
     }
   }
 
-  queueChanged(): void {
+  queueChanged(gone?: Entry): void {
+    super.queueChanged(gone);
     if (!this.saving) this.saving = timer(() => this.save(), 1000);
   }
 
   private save(): void {
     clearTimeout(this.saving);
     this.saving = undefined;
-    if (!this.s || !this.tab) return;
-    const saved = this.saved();
-    if (saved) this.s.data.set(this.qkey, saved);
-    else this.s.data.del(this.qkey);
+    const s = this.s;
+    if (s && this.tab) this.persist((k, v) => s.data.set(k, v), (k) => s.data.del(k));
   }
 
   /** Adopts this tab's own queue and any other tab's left for a minute (spec section 16.1), of this project and host only. */
@@ -215,9 +275,14 @@ export class BrowserClient extends DeviceClient {
         const key = ls.key(i);
         if (!key?.startsWith(project)) continue;
         const slot = JSON.parse(ls.getItem(key) ?? 'null') as Saved | null;
-        if (key !== this.qkey && slot && now() - slot.t < 60_000) continue;
-        this.adopt(slot);
-        ls.removeItem(key);
+        const [tab, seg] = key.slice(project.length).split('.');
+        if (tab !== this.tab && slot && now() - slot.t < 60_000) continue;
+        // This tab's own segments stay where they are; another tab's leftovers are written again as this tab's.
+        if (tab === this.tab && Number(seg) > 0) this.adopt(slot, Number(seg));
+        else {
+          this.adopt(slot);
+          ls.removeItem(key);
+        }
       }
     } catch {
       // no session storage: this tab keeps its queue in memory

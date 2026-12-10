@@ -1,6 +1,7 @@
 import { record as rrweb } from '@rrweb/record';
-import { gzip } from '@tasalio/core/http';
-import { bytes as size, fnv, isObj, str, timer as later, uuid, type Props } from '@tasalio/core/util';
+import { gzip, isHtml } from '@tasalio/core/http';
+import { deep, redactText } from '@tasalio/core/redact';
+import { attempt, bytes as size, fnv, isObj, str, timer as later, uuid, type Props } from '@tasalio/core/util';
 import type { BrowserClient } from './client';
 import type { ReplaySettings } from './replay';
 import { VERSION } from './version';
@@ -19,6 +20,19 @@ const INPUTS = Object.fromEntries(
 // Attributes that carry what a page says: masked wherever its text is. A link keeps its origin, never its path.
 const WORDS = /^(?:aria-label|aria-description|title|alt|placeholder|value|data-.+)$/;
 const LINKS = /^(?:href|src|srcset|action)$/;
+/** A URL in an attribute without its query and fragment; in `srcset`, each candidate's. */
+const bare = (name: string, value: string) => (name === 'srcset' ? value.replace(/[?#][^\s,]*/g, '') : value.split(/[?#]/)[0]!);
+/** What is always masked like an input, whatever unmasks its surroundings (spec section 12). */
+const INPUT_LIKE = 'select,textarea,[contenteditable]:not([contenteditable=false])';
+/** `closest` through what holds the node: an open shadow root's host, a same-origin iframe's element. */
+const inside = (el: Element | null | undefined, selector: string): boolean => {
+  for (let n = el; n && selector; ) {
+    if (n.closest(selector)) return true;
+    const root = n.getRootNode() as { host?: Element; defaultView?: Window | null };
+    n = root.host ?? attempt(() => root.defaultView?.frameElement ?? null, null);
+  }
+  return false;
+};
 const veil = (tag: string, name: string, value: string) => {
   if (!LINKS.test(name)) return value.replace(/\S/g, '*');
   if (tag === 'link') return value;
@@ -98,6 +112,13 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
   let urls: string[] = [];
   let lastInput = 0;
   let lastActive = 0;
+  /** Input the session has been told about, so only a person's activity keeps it alive. */
+  let touched = 0;
+  let seen = Date.now();
+  let interacted = resumed && seq > 0;
+  let consoleLines = 0;
+  let floods: number[] = [];
+  let lastFull = 0;
   let paused = false;
   let excluded = false;
   let stopRecording: (() => void) | undefined;
@@ -117,7 +138,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
     n = { clicks: 0, keypresses: 0, errors: 0, rage_clicks: 0, dead_clicks: 0, active_ms: 0 };
   };
   const custom = (tag: string, payload: Props) => {
-    if (stopRecording && !paused && !excluded) c.guard('replay', () => rrweb.addCustomEvent(tag, payload));
+    if (stopRecording && !paused && !excluded) c.guard('replay', () => rrweb.addCustomEvent(tag, deep(c, payload, 1024) as Props));
   };
   const blocked = () => {
     const p = location.pathname.toLowerCase();
@@ -131,13 +152,24 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
       c.log.debug(`replay: an event was skipped: ${str(error)}`);
     }
   };
-  const masked = (el: Element | null) => !el || ((o.maskAllText || !!el.closest(o.mask)) && !(o.unmask && el.closest(o.unmask)));
+  const masked = (el: Element | null | undefined) => !el || inside(el, INPUT_LIKE) || ((o.maskAllText || inside(el, o.mask)) && !inside(el, o.unmask));
+  /** Whether the node sits in a blocked element, which is recorded as an empty box and nothing more. */
+  const blockedNode = (id: unknown) => {
+    const node = rrweb.mirror.getNode(id as number) as Node | null;
+    return !!node && inside(node.nodeType === 1 ? (node as Element) : node.parentElement, o.block);
+  };
   const scrub = (id: unknown, attributes: unknown) => {
     const el = rrweb.mirror.getNode(id as number) as Element | null;
-    if (!isObj(attributes) || !masked(el)) return;
-    const tag = el?.tagName.toLowerCase() ?? '';
+    if (!isObj(attributes)) return;
+    const hide = masked(el);
+    const tag = el?.tagName?.toLowerCase() ?? '';
     for (const [name, value] of Object.entries(attributes)) {
-      if (typeof value === 'string' && value && (WORDS.test(name) || LINKS.test(name))) attributes[name] = veil(tag, name, value);
+      if (typeof value !== 'string' || !value) continue;
+      // A frame's document is recorded as nodes, masked like the rest; its source text would bypass that.
+      if (name === 'srcdoc' || (value.length > 262_144 && value.startsWith('data:'))) attributes[name] = '';
+      else if (hide && (WORDS.test(name) || LINKS.test(name))) attributes[name] = veil(tag, name, value);
+      else if (LINKS.test(name)) attributes[name] = tag === 'link' ? value : bare(name, value);
+      else if (name !== 'class' && name !== 'id' && name !== 'style') attributes[name] = redactText(value, c.secrets);
     }
   };
   const walk = (node: Props) => {
@@ -159,6 +191,11 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
         rrweb.takeFullSnapshot(true);
         return;
       }
+      if (blockedNode(e.data?.['id'])) return;
+      // Back after a long quiet: the session may have ended meanwhile, and a new one is a new replay.
+      const quiet = Date.now() - seen;
+      seen += quiet;
+      if (quiet > 300_000 && c.who(true).session_id !== session) return void end('the session ended');
       n.active_ms += Math.min(5000, Math.max(0, e.timestamp - Math.max(lastActive, e.timestamp - 5000)));
       lastActive = e.timestamp;
       lastInput = e.timestamp;
@@ -169,8 +206,23 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
     if (source === 0) {
       const d = e.data!;
       const count = ['adds', 'removes', 'texts', 'attributes'].reduce((s, k) => s + ((d[k] as unknown[] | undefined)?.length ?? 0), 0);
-      if (count > 10_000) return stop('more than 10,000 DOM changes at once');
+      if (count > 10_000) {
+        // The batch is dropped and a full snapshot stands in for it, once a minute at most (spec section 12).
+        c.d?.count('event_processor', 'replay');
+        floods = floods.filter((t) => e.timestamp - t < 300_000);
+        if (floods.push(e.timestamp) >= 3) return stop('more than 10,000 DOM changes at once, three times in five minutes');
+        if (e.timestamp - lastFull >= 60_000) {
+          lastFull = e.timestamp;
+          rrweb.takeFullSnapshot(true);
+        }
+        return;
+      }
+      for (const k of ['texts', 'attributes'] as const) if (Array.isArray(d[k])) d[k] = (d[k] as Props[]).filter((m) => !blockedNode(m['id']));
+      if (Array.isArray(d['adds'])) d['adds'] = (d['adds'] as Props[]).filter((m) => !blockedNode(m['parentId']));
     }
+    if ((source === 1 || source === 6) && Array.isArray(e.data?.['positions'])) e.data['positions'] = (e.data['positions'] as Props[]).filter((p) => !blockedNode(p['id']));
+    // Sources 1 to 6 are the person's: pointer, scroll, resize, input, touch.
+    if (typeof source === 'number' && source >= 1 && source <= 6) interacted = true;
     if (e.type === 4 && typeof e.data?.['href'] === 'string') url((e.data['href'] = strip(e.data['href'])));
     lastInput ||= e.timestamp;
     if (e.type === 2) walk(e.data!['node'] as Props);
@@ -190,7 +242,8 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
 
   const flush = (force = false): Promise<void> => {
     if (mode !== 'session' || !lines.length) return sending;
-    const ids = c.actor();
+    const ids = c.who(lastInput > touched);
+    touched = lastInput;
     if (!c.identified || !ids.session_id) {
       drop();
       return sending;
@@ -204,7 +257,8 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
   const send = (force: boolean): Promise<void> => {
     const first = at(lines[0]!);
     const last = at(lines[lines.length - 1]!);
-    if (seq === 0 && !force && Date.now() - started < o.minimumMs) return sending;
+    // A tab nobody has touched costs nothing: no first segment before the first interaction (spec section 12).
+    if (seq === 0 && !force && (!interacted || Date.now() - started < o.minimumMs)) return sending;
     const meta = {
       replay_id: id,
       seq,
@@ -238,8 +292,18 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
     if (!c.identified) return;
     for (let tries = 0; tries < 3; tries++) {
       if (document.visibilityState === 'hidden' && c.beacon('/v1/replay', body)) break;
-      const status = await c.fetch(`${c.o.host}/v1/replay`, { method: 'POST', body, headers: c.auth(), credentials: 'omit', redirect: 'manual' }).then((r) => r.status, () => 0);
-      if (status === 403 || status === 409 || status === 429) return stop(`the server answered ${status}`);
+      const status = await c.fetch(c.keyed(`${c.o.host}/v1/replay`), { method: 'POST', body, credentials: 'omit', redirect: 'manual', referrerPolicy: 'strict-origin' }).then((r) => (isHtml(r.headers.get('content-type')) || (r.status >= 300 && r.status < 400) ? 0 : r.status), () => 0);
+      if (status === 403 || status === 409 || status === 429) {
+        c.d?.count(status === 429 ? 'ratelimit' : 'send_error', 'replay');
+        return stop(`the server answered ${status}`);
+      }
+      if (status === 413) {
+        // Too large as it was: the next segment starts from a full snapshot, without inlined stylesheets.
+        c.d?.count('invalid', 'replay');
+        slow = true;
+        if (mode) start();
+        break;
+      }
       // Offline, a segment waits for the network; its bytes still count towards the 20 MiB that stops recording.
       if (status === 0 && !c.online()) {
         if (held.push([body, weight]) === 1) addEventListener('online', () => held.splice(0).forEach(([b, w]) => (sending = sending.then(() => deliver(b, w)).catch(() => undefined))), { once: true });
@@ -270,11 +334,13 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
       rrweb<Event>({
         emit,
         checkoutEveryNms: mode === 'buffer' ? 60_000 : 300_000,
+        recordAfter: 'DOMContentLoaded',
         blockSelector: o.block || undefined,
-        maskTextSelector: o.maskAllText ? '*' : o.mask || undefined,
+        // Every text node goes through maskTextFn: the mask classes reach into shadow roots and frames, and what stays readable passes the value patterns.
+        maskTextSelector: '*',
         maskInputOptions: INPUTS,
-        maskTextFn: (t, el) => (o.unmask && el?.closest(o.unmask) ? t : t.replace(/\S/g, '*')),
-        maskInputFn: (t) => '*'.repeat(t.length),
+        maskTextFn: (t, el) => (masked(el) ? t.replace(/\S/g, '*') : redactText(t, c.secrets)),
+        maskInputFn: (t, el) => (el?.getAttribute('type')?.toLowerCase() === 'password' ? '********' : '*'.repeat(t.length)),
         slimDOMOptions: 'all',
         inlineStylesheet: !slow,
         sampling: { mousemove: 50, scroll: 150, input: 'last' },
@@ -337,7 +403,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
   if (mode === 'buffer' && sampled) convert();
 
   const onPark = () => {
-    if (mode === 'buffer' && bytes && bytes < 1 << 20) ss.set(PARKED, { s: session, tab: c.tab, id, lines, n, u: urls });
+    if (mode === 'buffer' && bytes && bytes <= 512 << 10) ss.set(PARKED, { s: session, tab: c.tab, id, lines, n, u: urls });
   };
   addEventListener('pagehide', onPark);
   offs.push(
@@ -362,6 +428,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
         custom(name === '$rageclick' ? 'tsl.rage_click' : 'tsl.dead_click', { selector: ((r as Props)['payload'] as Props)?.['$selector'] });
       }
       if (name === '$pageview') {
+        consoleLines = 0;
         const was = excluded;
         excluded = blocked();
         if (!excluded) url(location.href);
@@ -374,7 +441,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
     }),
     c.on('breadcrumb', (b) => {
       const cat = String((b as Props)['category']);
-      if ((cat === 'console' && !o.console) || (cat === 'fetch' && !o.network)) return;
+      if ((cat === 'console' && (!o.console || ++consoleLines > 1000)) || (cat === 'fetch' && !o.network)) return;
       custom('tsl.crumb', b as Props);
     }),
     c.on('reset', () => void end('reset')),

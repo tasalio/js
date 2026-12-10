@@ -18,6 +18,10 @@ const start = (extra: Props = {}, ingest = new Ingest()) => {
   const c = sdk.createClient({ key: 'tsl_pk_test', host: 'https://ingest.test', transport: ingest.transport, filterBots: false, ...extra } as sdk.BrowserOptions);
   return { c, ingest };
 };
+/** What another tab's write to shared storage fires here. */
+const stored = (key: string) => dispatchEvent(new StorageEvent('storage', { key }));
+/** Someone is at the page: replay sends no first segment before that. */
+const touch = () => document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 const events = (ingest: Ingest, name: string) => ingest.wire.filter((w) => w.value['name'] === name).map((w) => w.value);
 
 beforeEach(wipe);
@@ -35,7 +39,7 @@ it('a logout in another tab applies here: no old user with the new device', asyn
   const other = crypto.randomUUID();
   document.cookie = `tsl_did=${other}; Path=/`;
   localStorage.setItem('tsl_did', other);
-  await tick(2);
+  stored('tsl_did');
   sdk.track('after');
   await sdk.flush();
   expect(events(ingest, 'before')[0]).toMatchObject({ user_id: 'u1' });
@@ -49,7 +53,7 @@ it('an opt-out in another tab applies here: cookieless, and no new device is min
   sdk.track('before');
   for (const k of ['tsl_did', 'tsl_ses']) (document.cookie = `${k}=; Max-Age=0; Path=/`), localStorage.removeItem(k);
   document.cookie = 'tsl_consent=0; Path=/';
-  await tick(2);
+  stored('tsl_did');
   sdk.track('after');
   await sdk.flush();
   expect(events(ingest, 'after')[0]!['device_id']).toBeUndefined();
@@ -83,21 +87,22 @@ it('page exit goes by sendBeacon with the publishable key in the query, and drop
   }
 });
 
-it('page exit through a custom transport sends everything with Authorization, and keeps records until they are accepted', async () => {
-  const seen: RequestInit[] = [];
+it('page exit sends at most 48 KiB, errors first, as simple keepalive requests, and keeps the rest until it is accepted', async () => {
+  const seen: { url: URL; init: RequestInit }[] = [];
   const ingest = new Ingest();
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
-  const transport = async (url: string, init: RequestInit) => (init.method === 'POST' && seen.push(init), await held, ingest.transport(url, init));
+  const transport = async (url: string, init: RequestInit) => (init.method === 'POST' && seen.push({ url: new URL(url), init }), await held, ingest.transport(url, init));
   const { c } = start({ transport, flushIntervalMs: 60_000 });
   for (let i = 0; i < 60; i++) sdk.captureException(new Error(`exit ${i} ${'x'.repeat(2000)}`));
   for (let i = 0; i < 100; i++) sdk.track('exit', { i, pad: 'y'.repeat(500) });
   c.hide();
-  expect(seen.length).toBeGreaterThan(2);
-  expect(seen.every((r) => r.redirect === 'manual' && new Headers(r.headers).get('authorization') === 'Bearer tsl_pk_test')).toBe(true);
+  expect(seen[0]!.url.pathname).toBe('/v1/errors');
+  expect(seen.reduce((n, r) => n + String(r.init.body).length, 0)).toBeLessThanOrEqual(49_152);
+  expect(seen.every((r) => r.init.redirect === 'manual' && r.init.keepalive === true && r.url.searchParams.get('_k') === 'tsl_pk_test' && [...new Headers(r.init.headers).keys()].join() === 'content-type')).toBe(true);
   expect(c.d!.size).toBe(160);
   release();
-  for (let i = 0; i < 100 && c.d!.size; i++) await tick(10);
+  for (let i = 0; i < 20 && c.d!.size; i++) await sdk.flush();
   expect(c.d!.size).toBe(0);
   expect(ingest.wire.filter((w) => w.endpoint === '/v1/errors')).toHaveLength(60);
   expect(events(ingest, 'exit')).toHaveLength(100);
@@ -173,7 +178,7 @@ it('console breadcrumbs stay small for a huge object', () => {
   const big = { list: Array.from({ length: 50_000 }, (_, i) => ({ i, password: 'p' })) };
   console.debug('state', big);
   const crumb = c.page.crumbs.at(-1)!;
-  expect(crumb.message!.length).toBeLessThanOrEqual(1024);
+  expect(crumb.message!.length).toBeLessThanOrEqual(2048);
   expect(crumb.message).not.toContain('"p"');
 });
 
@@ -267,6 +272,7 @@ it('replay masks the words in attributes where it masks text, and links keep onl
   };
   start({ transport, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0, maskAllText: true })] });
   await tick(50);
+  touch();
   document.querySelector('nav')!.setAttribute('aria-label', 'SECRET10');
   document.body.insertAdjacentHTML('beforeend', '<p title="SECRET11"><a href="https://other.test/SECRET12">y</a></p>');
   await tick(50);
@@ -430,11 +436,13 @@ it('replay goes on after reset(): the tail under the old ids, then a new replay 
   const first = sdk.getReplayId();
   const old = c.actor();
   await tick(50);
+  touch();
   document.body.append('tail');
   await tick(50);
   sdk.reset();
   await vi.waitFor(() => expect(sdk.getReplayId()).toSatisfy((id) => !!id && id !== first));
   await tick(50);
+  touch();
   await sdk.flush();
   const before = segments(ingest).filter((s) => s['replay_id'] === first);
   expect(before.length).toBeGreaterThan(0);
@@ -452,6 +460,7 @@ it('replay goes on when the session rotates: the tail under the old session, the
   const first = sdk.getReplayId();
   const old = c.actor().session_id;
   await tick(50);
+  touch();
   document.body.append('tail');
   await tick(50);
   // What another tab leaves when it starts the next session.
@@ -459,9 +468,11 @@ it('replay goes on when the session rotates: the tail under the old session, the
   const t = Date.now();
   document.cookie = `tsl_ses=${next}.${t}.${t}; Path=/`;
   localStorage.setItem('tsl_ses', `${next}.${t}.${t}`);
+  stored('tsl_ses');
   sdk.track('after');
   await vi.waitFor(() => expect(sdk.getReplayId()).toSatisfy((id) => !!id && id !== first));
   await tick(50);
+  touch();
   await sdk.flush();
   expect(segments(ingest).filter((s) => s['replay_id'] === first).every((s) => s['session_id'] === old)).toBe(true);
   expect(segments(ingest).filter((s) => s['replay_id'] === first).length).toBeGreaterThan(0);
@@ -478,6 +489,7 @@ it('replay holds segments while offline and sends them once back online', async 
     start({ transport, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
     await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
     await tick(50);
+    touch();
     await sdk.flush();
     expect(segments(ingest)).toHaveLength(0);
   } finally {

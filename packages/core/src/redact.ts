@@ -1,0 +1,154 @@
+import type { Category } from './dispatcher';
+import { MAX_FRAME_STRING, MAX_MESSAGE, MAX_STACK_RAW, MAX_STRING, MAX_TAG_VALUE, MAX_TRAIT_VALUE, OTLP_BODY, OTLP_LONG_KEYS, OTLP_LONG_VALUE, OTLP_NAME, OTLP_VALUE, REDACT, REDACT_MIN_BYTES, SENSITIVE, SLACK, type RedactCheck } from './limits';
+import { bytes, cut, isObj, type Props } from './util';
+
+export const FILTERED = '[Filtered]';
+/** A span's or log's own identity, which key redaction leaves alone (spec section 19.2). */
+export const OWN_IDS = ['user.id', 'session.id', 'device.id'];
+
+const LUHN = [0, 2, 4, 6, 8, 1, 3, 5, 7, 9];
+const CHECKS: Record<RedactCheck, (m: string, groups: string[], at: number, text: string) => boolean> = {
+  credential: (_m, groups) => /[0-9._~+/=-]/.test(groups[1] ?? ''),
+  luhn: (m, _groups, at, text) => {
+    if (/\d\.$/.test(text.slice(0, at)) || /^\.\d/.test(text.slice(at + m.length))) return false;
+    const digits = m.replace(/\D/g, '');
+    let sum = 0;
+    for (let i = 0; i < digits.length; i++) sum += i % 2 ? LUHN[Number(digits[digits.length - 1 - i])]! : Number(digits[digits.length - 1 - i]);
+    return digits.length >= 13 && digits.length <= 19 && sum % 10 === 0;
+  },
+  iban_mod97: (m) => {
+    const s = m.replace(/ /g, '');
+    if (s.length < 15 || s.length > 34) return false;
+    let r = 0;
+    for (const ch of s.slice(4) + s.slice(0, 4)) r = (r * (ch > '9' ? 100 : 10) + parseInt(ch, 36)) % 97;
+    return r === 1;
+  },
+};
+
+/** The value patterns of contracts/redact-patterns.json, after the caller's literals (spec section 19.3). */
+export function redactText(text: string, literals: readonly string[] = []): string {
+  for (const v of literals) if (text.includes(v)) text = text.split(v).join(FILTERED);
+  if (text.length < REDACT_MIN_BYTES && bytes(text) < REDACT_MIN_BYTES) return text;
+  for (const [pattern, replace, check] of REDACT) {
+    text = text.replace(pattern, (m: string, ...rest: unknown[]) => {
+      const at = rest.findIndex((x) => typeof x === 'number');
+      const groups = rest.slice(0, at) as string[];
+      if (check && !CHECKS[check](m, groups, rest[at] as number, rest[at + 1] as string)) return m;
+      return replace.replace('$1', groups[0] ?? '');
+    });
+  }
+  return text;
+}
+
+export type KeyEntry = string | RegExp;
+
+const split = (s: string): string =>
+  ` ${s.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[\s_.-]+/).filter(Boolean).join(' ')} `;
+const BUILT_IN = /* @__PURE__ */ SENSITIVE.map(split);
+const known = new Map<string, boolean>();
+
+/** A key matches an entry when the entry's words appear in it as a run (`user_token`, not `author`), or when a pattern entry matches it (spec section 19.2). */
+export function sensitive(key: string, extra: readonly KeyEntry[]): boolean {
+  let hit = known.get(key);
+  if (hit === undefined) {
+    const k = split(key);
+    hit = BUILT_IN.some((s) => k.includes(s));
+    if (known.size > 2000) known.clear();
+    known.set(key, hit);
+  }
+  if (hit || !extra.length) return hit;
+  const k = split(key);
+  return extra.some((s) => (typeof s === 'string' ? s.trim() !== '' && k.includes(split(s)) : s.test(key)));
+}
+
+export interface Redactor {
+  readonly redact: readonly KeyEntry[];
+  readonly secrets: readonly string[];
+}
+
+/** One string, redacted before it is cut to its limit. */
+export const text = (r: Redactor, s: string, limit: number): string => cut(redactText(cut(s, limit + SLACK), r.secrets), limit);
+
+const plain = (v: unknown): v is Props => {
+  if (!isObj(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+};
+
+/** Keys and string values of plain data, however nested. */
+export function deep(r: Redactor, v: unknown, limit: number, depth = 0): unknown {
+  if (typeof v === 'string') return text(r, v, limit);
+  if (depth > 8 || typeof v !== 'object' || v === null) return v;
+  if (Array.isArray(v)) return v.map((x) => deep(r, x, limit, depth + 1));
+  if (!plain(v)) return v;
+  const out: Props = {};
+  for (const k of Object.keys(v)) out[k] = sensitive(k, r.redact) ? FILTERED : deep(r, v[k], limit, depth + 1);
+  return out;
+}
+
+type KV = { key: string; value?: Props };
+
+/** OTLP attributes: a sensitive key's value is filtered, every string passes the value patterns. */
+export function attributes(r: Redactor, list: unknown): unknown {
+  if (!Array.isArray(list)) return list;
+  return (list as KV[]).map((a) => {
+    if (!isObj(a) || typeof a.key !== 'string' || OWN_IDS.includes(a.key)) return a;
+    if (sensitive(a.key, r.redact)) return { key: a.key, value: { stringValue: FILTERED } };
+    const s = a.value?.['stringValue'];
+    return typeof s === 'string' ? { key: a.key, value: { stringValue: text(r, s, OTLP_LONG_KEYS.includes(a.key) ? OTLP_LONG_VALUE : OTLP_VALUE) } } : a;
+  });
+}
+
+const strings = (r: Redactor, v: unknown, limit: number): unknown => (Array.isArray(v) ? v.map((s) => (typeof s === 'string' ? text(r, s, limit) : s)) : v);
+
+/** Redaction over a whole record, after the before-hook and before the queue (spec section 14). Ids, names, types and frames' files and functions stay. */
+export function scrub(r: Redactor, category: Category, record: Props): Props {
+  const out = { ...record };
+  const each = (key: string, fn: (v: Props) => Props): void => {
+    if (Array.isArray(out[key])) out[key] = (out[key] as unknown[]).map((v) => (isObj(v) ? fn(v) : v));
+  };
+  const on = (o: Props, key: string, limit: number): void => {
+    if (typeof o[key] === 'string') o[key] = text(r, o[key] as string, limit);
+  };
+  if (category === 'event') {
+    out['payload'] = deep(r, out['payload'], MAX_STRING);
+    out['context'] = deep(r, out['context'], MAX_STRING);
+  } else if (category === 'identify') {
+    out['$set'] = deep(r, out['$set'], MAX_TRAIT_VALUE);
+    out['$set_once'] = deep(r, out['$set_once'], MAX_TRAIT_VALUE);
+    for (const k of ['$set', '$set_once']) if (out[k] === undefined) delete out[k];
+  } else if (category === 'error') {
+    each('exceptions', (e) => {
+      const x = { ...e };
+      on(x, 'value', MAX_MESSAGE);
+      on(x, 'stack_raw', MAX_STACK_RAW);
+      if (Array.isArray(x['stack']))
+        x['stack'] = (x['stack'] as Props[]).map((f) => {
+          if (!isObj(f) || (f['context_line'] === undefined && f['pre_context'] === undefined)) return f;
+          const g = { ...f, pre_context: strings(r, f['pre_context'], MAX_FRAME_STRING), post_context: strings(r, f['post_context'], MAX_FRAME_STRING) };
+          on(g, 'context_line', MAX_FRAME_STRING);
+          return g;
+        });
+      return x;
+    });
+    each('breadcrumbs', (b) => {
+      const x = { ...b };
+      on(x, 'message', 1024);
+      if (x['data'] !== undefined) x['data'] = deep(r, x['data'], 1024);
+      return x;
+    });
+    if (isObj(out['tags'])) {
+      const tags: Props = {};
+      for (const [k, v] of Object.entries(out['tags'])) tags[k] = sensitive(k, r.redact) ? FILTERED : typeof v === 'string' ? text(r, v, MAX_TAG_VALUE) : v;
+      out['tags'] = tags;
+    }
+    out['context'] = deep(r, out['context'], MAX_STRING);
+    if (out['request'] !== undefined) out['request'] = deep(r, out['request'], OTLP_VALUE);
+  } else {
+    on(out, 'name', OTLP_NAME);
+    if (isObj(out['body'])) out['body'] = typeof out['body']['stringValue'] === 'string' ? { stringValue: text(r, out['body']['stringValue'], OTLP_BODY) } : out['body'];
+    out['attributes'] = attributes(r, out['attributes']);
+    each('events', (e) => ({ ...e, attributes: attributes(r, e['attributes']) }));
+  }
+  return out;
+}

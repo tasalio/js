@@ -99,5 +99,12 @@ export function stores(persistence: Persistence, crossSubdomain: boolean): { ids
   return { ids, data: ls ?? memory() };
 }
 
+/** The consent decision on this host alone: no cookie-domain probe, no other key (spec section 17). */
+export function decide(persistence: Persistence, value: string): void {
+  if (persistence === 'memory') return;
+  if (persistence !== 'localStorage') writeCookie('tsl_consent', value, 31_536_000, '');
+  if (persistence !== 'cookie') local()?.set('tsl_consent', value);
+}
+
 /** Reads without writing: a stored consent or device from an earlier page. */
 export const peek = (key: string): string | null => readCookie(key) ?? local()?.get(key) ?? null;

@@ -6,7 +6,8 @@ export type Logger = Partial<Record<Level, (message: string) => void>>;
 /** The SDK's own voice: once per cause per minute, never throwing, never recursing. */
 export class Log {
   private seen = new Map<string, number>();
-  private busy = false;
+  /** While the SDK writes a line of its own, which a logger hook must not send back as a record. */
+  busy = false;
 
   constructor(
     public verbose = false,

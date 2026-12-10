@@ -1,8 +1,8 @@
-import type { CallOptions, Core } from './client';
-import { BROWSER_NOISE, DENY_MESSAGES, MAX_EXCEPTIONS, MAX_FRAME_STRING, MAX_FRAMES, MAX_MESSAGE, MAX_STACK_RAW, MAX_TYPE, NON_APP_SCHEMES } from './limits';
+import { eventId, stamp, type CallOptions, type Core } from './client';
+import { BROWSER_NOISE, DENY_MESSAGES, MAX_EXCEPTIONS, MAX_FRAME_STRING, MAX_FRAMES, MAX_MESSAGE, MAX_STACK_RAW, MAX_TYPE, NON_APP_SCHEMES, SLACK } from './limits';
 import { FILTERED, reducePath, sensitive, tagValue } from './normalize';
 import { matches } from './options';
-import { cut, iso, isObj, now, str, uuid, type Props } from './util';
+import { cut, isObj, mono, now, str, type Props } from './util';
 
 export interface Frame {
   file: string;
@@ -39,7 +39,8 @@ const inApp = (file: string): boolean => {
 export function parseStack(stack: unknown): Frame[] {
   if (typeof stack !== 'string') return [];
   const frames: Frame[] = [];
-  for (let raw of stack.split('\n')) {
+  // Cut before parsing: a 10 MB stack costs what a 64 KiB one does (spec section 27).
+  for (let raw of stack.slice(0, MAX_STACK_RAW * 4).split('\n')) {
     raw = raw.slice(0, 1024).trim().replace(/\(error: (.*)\)/, '($1)');
     if (!raw.startsWith('at ') && !raw.includes('@')) continue;
     const m = V8.exec(raw) ?? GECKO.exec(raw);
@@ -86,8 +87,8 @@ const errorLike = (v: unknown): v is { name?: unknown; message?: unknown; stack?
 function one(v: unknown): Exception {
   if (errorLike(v)) {
     const stack = parseStack(v.stack);
-    const e: Exception = { type: cut(str(v.name) || 'Error', MAX_TYPE), value: cut(str(v.message ?? ''), MAX_MESSAGE), stack };
-    if (!stack.length && typeof v.stack === 'string' && v.stack) e.stack_raw = cut(v.stack, MAX_STACK_RAW);
+    const e: Exception = { type: cut(str(v.name) || 'Error', MAX_TYPE), value: cut(str(v.message ?? ''), MAX_MESSAGE + SLACK), stack };
+    if (!stack.length && typeof v.stack === 'string' && v.stack) e.stack_raw = cut(v.stack.slice(0, MAX_STACK_RAW * 4), MAX_STACK_RAW + SLACK);
     return e;
   }
   if (isObj(v)) {
@@ -155,6 +156,22 @@ export function withComponents(error: unknown, info?: { componentStack?: string 
   return error;
 }
 
+/**
+ * The error valve (spec section 7.4): `max` of one `key` per window, or with `trickle` `max` and then one per window.
+ * At most 50 keys are remembered, the least recently seen forgotten first.
+ */
+function admit(c: Core, key: string, max: number, windowMs: number, trickle = false): boolean {
+  const t = mono();
+  let [sent, since] = c.valve.get(key) ?? [0, t];
+  const due = t - since >= windowMs;
+  if (due && !trickle) [sent, since] = [0, t];
+  const ok = sent < max || (trickle && due);
+  c.valve.delete(key);
+  c.valve.set(key, [sent + 1, trickle && ok ? t : since]);
+  if (c.valve.size > 50) c.valve.delete(c.valve.keys().next().value!);
+  return ok;
+}
+
 /** Builds and submits an error record; returns its `event_id`, or '' when dropped. */
 export function capture(c: Core, error: unknown, hint: Hint = {}, message?: string): string {
   return (
@@ -167,7 +184,7 @@ export function capture(c: Core, error: unknown, hint: Hint = {}, message?: stri
       }
       const h: Hint = isObj(hint) ? hint : {};
       const scope = c.scope();
-      const { list, synthetic } = message === undefined ? exceptions(error) : { list: [{ type: 'Message', value: cut(message, MAX_MESSAGE), stack: [] } as Exception], synthetic: true };
+      const { list, synthetic } = message === undefined ? exceptions(error) : { list: [{ type: 'Message', value: cut(message, MAX_MESSAGE + SLACK), stack: [] } as Exception], synthetic: true };
       if (message !== undefined) list[0]!.stack = parseStack(new Error().stack).filter((f) => f.in_app);
       c.emit('frames', list);
       const who = c.actor(scope, h as Props) ?? {};
@@ -178,13 +195,15 @@ export function capture(c: Core, error: unknown, hint: Hint = {}, message?: stri
       for (const [k, at] of c.recent) if (t - at > 5000) c.recent.delete(k);
       if (c.recent.has(shape)) return d.count('deduplicated', 'error'), '';
       c.recent.set(shape, t);
+      const auto = c.client && h.mechanism !== undefined && h.mechanism !== 'manual';
+      if (!admit(c, `${top.type}|${top.value}|${crash?.file}|${crash?.line}`, c.o.maxErrorsPerMinute, 60_000) || (auto && !admit(c, `type ${top.type}`, 10, 10_000, true))) return d.count('ratelimit', 'error'), '';
       const tags = { ...scope.tags };
       if (isObj(h.tags)) for (const [k, v] of Object.entries(h.tags)) if (tagValue(v) !== undefined) tags[k.slice(0, 32)] = sensitive(k, c.redact) ? FILTERED : tagValue(v)!;
       const mechanism = { type: typeof h.mechanism === 'string' ? h.mechanism : 'manual', handled: h.handled !== false, synthetic };
       const level = typeof h.level === 'string' && LEVELS.includes(h.level) ? h.level : 'error';
       const record: Props = {
-        event_id: uuid(),
-        timestamp: iso(t),
+        event_id: eventId(h.eventId),
+        timestamp: h.timestamp === undefined ? stamp(t) : stamp(h.timestamp),
         level,
         environment: c.o.environment,
         ...(c.o.release ? { release: c.o.release } : {}),

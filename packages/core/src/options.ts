@@ -50,13 +50,22 @@ export interface CommonOptions {
   /** Records that trigger a send. Default 20 in the browser, 100 on a server. */
   flushAt?: number;
   flushIntervalMs?: number;
+  /** Records queued: 1,000 in a client, 10,000 on a server. Logs and spans have a queue of the same size of their own. */
   maxQueueSize?: number;
+  /** Bytes queued across every category: 1 MiB in a client, 16 MiB on a server. */
+  maxQueueBytes?: number;
+  /** Records in one request: 100 in a browser, 50 on mobile, 1,000 on a server. Halved after a timeout, down to 1. */
+  maxBatchSize?: number;
   requestTimeoutMs?: number;
   /** The whole budget of `close()`. Default 2000. */
   shutdownTimeoutMs?: number;
+  /** Occurrences of one error shape sent a minute, whoever it happens to. Default 100. */
+  maxErrorsPerMinute?: number;
   sendDefaultPii?: boolean;
-  /** Added to the built-in list of keys whose values become `[Filtered]`. */
-  redactedKeys?: string[];
+  /** Added to the built-in list of keys whose values become `[Filtered]`: words, or a pattern matched anywhere in the key. */
+  redactedKeys?: (string | RegExp)[];
+  /** Literal values, of 8 bytes or more, that become `[Filtered]` wherever they appear. The SDK's own key always is one. */
+  redactValues?: string[];
   /** Substrings or patterns matched against an error's type and message. */
   ignoreErrors?: Pattern[];
   beforeSend?: Hook;

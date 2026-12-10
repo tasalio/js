@@ -1,5 +1,6 @@
-import { MAX_BREADCRUMBS, MAX_TAGS } from './limits';
+import { MAX_BREADCRUMBS, MAX_TAGS, SLACK } from './limits';
 import { clean, FILTERED, sensitive, tagValue } from './normalize';
+import type { KeyEntry } from './redact';
 import type { Breadcrumb } from './options';
 import { onConsole } from './patch';
 import { hex, iso, isObj, str, type Props } from './util';
@@ -80,10 +81,10 @@ export const addBreadcrumb = /* @__PURE__ */ op('addBreadcrumb', (c, s, crumb: u
   let b: unknown = {
     timestamp: typeof crumb['timestamp'] === 'string' ? crumb['timestamp'] : iso(),
     category: str(crumb['category'] ?? 'manual').slice(0, 64),
-    ...(crumb['message'] === undefined ? {} : { message: str(crumb['message']).slice(0, 1024) }),
+    ...(crumb['message'] === undefined ? {} : { message: str(crumb['message']).slice(0, 1024 + SLACK) }),
     ...(typeof crumb['level'] === 'string' ? { level: crumb['level'] } : {}),
     ...(typeof crumb['type'] === 'string' ? { type: crumb['type'] } : {}),
-    ...(isObj(crumb['data']) ? { data: clean(crumb['data'], { redact: c.redact, string: 1024 }) } : {}),
+    ...(isObj(crumb['data']) ? { data: clean(crumb['data'], { redact: c.redact, string: 1024 + SLACK }) } : {}),
   };
   const hook = c.o.beforeBreadcrumb;
   if (hook) {
@@ -96,7 +97,7 @@ export const addBreadcrumb = /* @__PURE__ */ op('addBreadcrumb', (c, s, crumb: u
 });
 
 /** A console line as text, bounded: a large object costs a few hundred bytes of work, not a full `JSON.stringify`. */
-export function line(args: unknown[], redact: readonly string[]): string {
+export function line(args: unknown[], redact: readonly KeyEntry[]): string {
   let out = '';
   for (const a of args) {
     if (out.length > 1024) break;

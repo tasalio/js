@@ -27,7 +27,7 @@ describe('react-native fixtures', () => {
       const ingest = new Ingest(s.respond, { body: s.config, status: s.configStatus, lib: 'tasalio-react-native' });
       const logged: string[] = [];
       const logger = { debug: () => logged.push('debug'), info: () => logged.push('info'), warn: () => logged.push('warn'), error: () => logged.push('error') };
-      const c = sdk.start({ key: 'tsl_pk_test', host: 'https://ingest.test', transport: ingest.transport, logger, ...options(s.options) }, storage, { $os: 'iOS' }, []);
+      const c = sdk.start({ key: 'tsl_pk_test', host: 'https://ingest.test', transport: ingest.transport, logger, ...options(s.options, sdk) }, storage, { $os: 'iOS' }, []);
       await c.ready;
       const call: Call = (step, nested) => {
         const a = step.args ?? [];
@@ -36,8 +36,8 @@ describe('react-native fixtures', () => {
         if (typeof fn !== 'function') throw new Error(`no ${step.do} in @tasalio/react-native`);
         return fn(...a);
       };
-      await run(s.steps, call);
-      check(s.expect ?? {}, ingest, { logged, storage: () => ({ empty: !disk.size, cookies: {}, local: Object.fromEntries(disk), session: {} }) });
+      await run(s.steps, call, { key: 'tsl_pk_test' });
+      check(s.expect ?? {}, ingest, { logged, key: 'tsl_pk_test', storage: () => ({ empty: !disk.size, cookies: {}, local: Object.fromEntries(disk), session: {} }) });
       for (const r of ingest.requests) expect(r.headers.get('user-agent'), r.path).toBe(`tasalio-react-native/${VERSION}`);
     });
   }

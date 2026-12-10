@@ -1,11 +1,11 @@
 import { Core, type Actor } from './client';
-import type { Category } from './dispatcher';
+import type { Category, Entry } from './dispatcher';
 import { MAX_AGE_MS } from './limits';
 import type { CommonOptions } from './options';
 import { newScope, newTrace, type Scope } from './scope';
 import { sample } from './trace';
 import { validId } from './traits';
-import { attempt, isObj, now, uuid, type Props } from './util';
+import { attempt, isObj, mono, now, uuid, type Props } from './util';
 
 export type Consent = 'granted' | 'pending' | 'denied';
 
@@ -44,7 +44,14 @@ export abstract class DeviceClient extends Core {
   qkey = 'tsl_q';
   /** The stored consent and user as last read, so a change made by another tab shows. */
   was: { consent?: string | null; user?: string | null } = {};
-  private synced = 0;
+  private synced = -Infinity;
+  /** Identity as last read from storage: the capture path reads memory only (spec section 27). */
+  private did?: string;
+  private ses = '';
+  /** Persisted queue segments: number to how many of its records are still queued. */
+  private segs = new Map<number, number>();
+  private dead: number[] = [];
+  private seg = 0;
 
   abstract stores(): { ids: Store; data: Store };
   /** A stored value read without opening storage, where other tabs can change it; `undefined` where none can. */
@@ -53,21 +60,69 @@ export abstract class DeviceClient extends Core {
   }
   /** Adopts a queue persisted by an earlier run. */
   restore(): void {}
-
-  /** The unsent queue as stored text, or '' when there is none (spec section 16.1). */
-  saved(): string {
-    const q = this.d ? this.d.routes.flatMap((r) => (r.otlp ? [] : r.q.map((e) => [e.c, e.s]))) : [];
-    return q.length ? JSON.stringify({ t: now(), q }) : '';
+  /** Stores the consent decision, and nothing else: no other key, no cookie-domain probe (spec section 17). */
+  decided(value: '0' | '1'): void {
+    (this.s ?? this.stores()).ids.set('tsl_consent', value);
   }
 
-  /** Queues what an earlier run left, within the server's 7-day window, with its own ids and timestamps. */
-  adopt(slot: Saved | null): void {
+  queueChanged(gone?: Entry): void {
+    if (!gone?.seg) return;
+    const left = (this.segs.get(gone.seg) ?? 1) - 1;
+    if (left) this.segs.set(gone.seg, left);
+    else {
+      this.segs.delete(gone.seg);
+      this.dead.push(gone.seg);
+    }
+  }
+
+  /**
+   * Writes the records queued since the last call as new segments of at most 64 KiB, and removes each
+   * segment whose records are all gone: the queue is never rewritten whole (spec sections 16.1 and 27).
+   * Returns the numbers of the segments now stored.
+   */
+  persist(set: (key: string, text: string) => void, del: (key: string) => void): number[] {
+    const fresh = this.d ? this.d.routes.flatMap((r) => (r.otlp ? [] : r.q.filter((e) => !e.seg))) : [];
+    for (let i = 0; i < fresh.length; ) {
+      const n = ++this.seg;
+      const q: [Category, string][] = [];
+      let size = 0;
+      do {
+        const e = fresh[i++]!;
+        e.seg = n;
+        size += e.n;
+        q.push([e.c, e.s]);
+      } while (i < fresh.length && size + fresh[i]!.n <= 65_536);
+      this.segs.set(n, q.length);
+      set(`${this.qkey}.${n}`, JSON.stringify({ t: now(), q }));
+    }
+    for (const n of this.dead.splice(0)) del(`${this.qkey}.${n}`);
+    return [...this.segs.keys()];
+  }
+
+  /** Removes every stored segment; what is still queued stays in memory. */
+  unpersist(del: (key: string) => void): void {
+    for (const n of [...this.segs.keys(), ...this.dead.splice(0)]) del(`${this.qkey}.${n}`);
+    this.segs.clear();
+    for (const r of this.d?.routes ?? []) for (const e of r.q) delete e.seg;
+  }
+
+  /**
+   * Queues what an earlier run left, within the server's 7-day window, with its own ids and timestamps.
+   * `seg` is the stored segment the records stay in; without one they are written again with the next save.
+   */
+  adopt(slot: Saved | null, seg = 0): void {
     const d = this.d;
     if (!d) return;
+    let kept = 0;
     for (const x of Array.isArray(slot?.q) ? slot.q : []) {
       if (!Array.isArray(x) || typeof x[1] !== 'string') continue;
       const t = Date.parse(/"timestamp":"([^"]+)"/.exec(x[1])?.[1] ?? '');
-      if (!(t < now() - MAX_AGE_MS)) d.push(x[0], x[1]);
+      if (!(t < now() - MAX_AGE_MS) && d.push(x[0], x[1], seg)) kept++;
+    }
+    if (seg) {
+      this.seg = Math.max(this.seg, seg);
+      if (kept) this.segs.set(seg, (this.segs.get(seg) ?? 0) + kept);
+      else this.dead.push(seg);
     }
     if (d.size) d.schedule(0);
   }
@@ -90,6 +145,8 @@ export abstract class DeviceClient extends Core {
     if (!this.identified || this.s) return;
     this.s = this.stores();
     this.user = validId((this.was.user = this.s.data.get('tsl_uid')));
+    this.did = validId(this.s.ids.get('tsl_did'));
+    this.ses = this.s.ids.get('tsl_ses') ?? '';
     this.props(this.page.props);
     this.restore();
   }
@@ -103,11 +160,13 @@ export abstract class DeviceClient extends Core {
     }
   }
 
-  /** Another tab's opt-in, opt-out or logout applies here before anything is sent (spec sections 6.3 and 17). */
-  sync(): void {
-    // allowed() and actor() both ask for one record: read once.
-    const t = now();
-    if (t === this.synced) return;
+  /**
+   * Another tab's opt-in, opt-out or logout applies here (spec sections 6.3 and 17). Storage is read at most
+   * once a second, never per record; `stale()` asks for a read before the next one. `true` when it read.
+   */
+  sync(): boolean {
+    const t = mono();
+    if (t - this.synced < 1000) return false;
     this.synced = t;
     const consent = this.peek('tsl_consent');
     if (consent !== undefined && consent !== this.was.consent) {
@@ -123,9 +182,17 @@ export abstract class DeviceClient extends Core {
         this.emit('consent', next);
       }
     }
-    if (!this.s) return;
-    const user = this.s.data.get('tsl_uid');
+    const s = this.s;
+    if (!s) return true;
+    const user = s.data.get('tsl_uid');
     if (user !== this.was.user) this.user = validId((this.was.user = user));
+    this.did = validId(s.ids.get('tsl_did')) ?? this.did;
+    this.ses = s.ids.get('tsl_ses') ?? this.ses;
+    return true;
+  }
+
+  stale(): void {
+    this.synced = -Infinity;
   }
 
   scope(): Scope {
@@ -135,9 +202,8 @@ export abstract class DeviceClient extends Core {
   device(): string | undefined {
     const s = this.s;
     if (!s || this.o['persistence'] === 'memory') return undefined;
-    let id = validId(s.ids.get('tsl_did'));
-    if (!id) s.ids.set('tsl_did', (id = uuid()));
-    return id;
+    if (!this.did) s.ids.set('tsl_did', (this.did = uuid()));
+    return this.did;
   }
 
   /** `tsl_ses` is `<id>.<start>.<last activity>`, shared by every tab; a clock that goes back ends it. */
@@ -145,20 +211,25 @@ export abstract class DeviceClient extends Core {
     const s = this.s;
     if (!s || this.o['persistence'] === 'memory') return undefined;
     const t = now();
-    const [id, start = 0, last = 0] = (s.ids.get('tsl_ses') ?? '').split('.').map((v, i) => (i ? Number(v) : v)) as [string, number, number];
+    const [id, start = 0, last = 0] = this.ses.split('.').map((v, i) => (i ? Number(v) : v)) as [string, number, number];
     const alive = id && t - last < (this.o['sessionTimeoutMs'] as number) && t - start < (this.o['sessionMaxMs'] as number) && t >= last - 1000;
     if (alive && (!touch || t - last < 5000)) return id;
     const sid = alive ? id : uuid();
-    s.ids.set('tsl_ses', `${sid}.${alive ? start : t}.${t}`);
+    s.ids.set('tsl_ses', (this.ses = `${sid}.${alive ? start : t}.${t}`));
     return sid;
   }
 
   actor(): Actor {
+    return this.who(true);
+  }
+
+  /** `touch: false` reads the ids without counting as activity, for what polls rather than acts. */
+  who(touch: boolean): Actor {
     this.sync();
     if (!this.identified) return {};
     const out: Actor = {};
     const device = this.device();
-    const session = this.session();
+    const session = this.session(touch);
     if (this.user) out.user_id = this.user;
     if (device) out.device_id = device;
     if (session) out.session_id = session;
@@ -190,7 +261,8 @@ export abstract class DeviceClient extends Core {
       this.s.data.del('tsl_uid');
       this.s.data.del('tsl_props');
       this.s.ids.del('tsl_ses');
-      this.s.ids.set('tsl_did', uuid());
+      this.ses = '';
+      this.s.ids.set('tsl_did', (this.did = uuid()));
       this.was.user = this.s.data.get('tsl_uid');
     }
     this.emit('reset');
@@ -217,10 +289,11 @@ export function setConsent(c: DeviceClient, consent: Consent): void {
   else {
     const s = c.s;
     if (s) for (const k of ['tsl_did', 'tsl_ses', 'tsl_uid', 'tsl_props', c.qkey]) s.ids.del(k), s.data.del(k);
-    c.s = c.user = undefined;
     c.forget();
+    if (s) c.unpersist((k) => s.data.del(k));
+    c.s = c.user = undefined;
   }
-  if (c.o['cookielessMode'] !== 'always') (c.s ?? c.stores()).ids.set('tsl_consent', consent === 'granted' ? '1' : '0');
+  if (c.o['cookielessMode'] !== 'always') c.decided(consent === 'granted' ? '1' : '0');
   c.was.consent = c.peek('tsl_consent');
   c.emit('consent', consent);
 }

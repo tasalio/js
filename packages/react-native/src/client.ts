@@ -1,6 +1,7 @@
-import { identify as coreIdentify, track as coreTrack, traits } from '@tasalio/core/client';
+import { identify as coreIdentify, track as coreTrack, traits, type CallOptions } from '@tasalio/core/client';
 import { remoteConfig } from '@tasalio/core/config';
 import { DEVICE_DEFAULTS, DeviceClient, setConsent, type DeviceOptions, type Saved, type Store } from '@tasalio/core/device';
+import type { Entry } from '@tasalio/core/dispatcher';
 import { capture, captureMessage as coreMessage, debugIds, installNoise, type Exception, type Hint } from '@tasalio/core/errors';
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import { reduceUrl } from '@tasalio/core/normalize';
@@ -26,7 +27,17 @@ export interface MobileOptions extends DeviceOptions {
 }
 
 // No `tsl_ses`: each cold start begins a new session (spec section 4.5), so it lives in memory only.
+// `tsl_q` lists the stored segments of the unsent queue, `tsl_q.<n>` each: a save writes only what is new.
 const KEYS = ['tsl_did', 'tsl_uid', 'tsl_props', 'tsl_consent', 'tsl_q'];
+const kept = (k: string) => KEYS.includes(k) || k.startsWith('tsl_q.');
+const segments = (index: string | undefined): number[] => {
+  try {
+    const list: unknown = JSON.parse(index ?? '[]');
+    return Array.isArray(list) ? list.filter((n): n is number => Number.isInteger(n) && n > 0) : [];
+  } catch {
+    return [];
+  }
+};
 
 const integration = (name: string, setup: (c: MobileClient) => void | (() => void)): Integration => ({ name, setup: setup as Integration['setup'] });
 
@@ -68,8 +79,10 @@ export class MobileClient extends DeviceClient {
       if (!disk && !memory) this.log.warn('no storage, so identity and unsent records last until the app closes: pass `storage` or install @react-native-async-storage/async-storage');
       this.disk = disk;
       return Promise.all(KEYS.map(read));
-    }).then((values) => {
+    }).then(async (values) => {
       KEYS.forEach((k, i) => typeof values[i] === 'string' && this.mem.set(k, values[i]!));
+      const parts = segments(this.mem.get('tsl_q')).map((n) => `tsl_q.${n}`);
+      (await Promise.all(parts.map(read))).forEach((v, i) => typeof v === 'string' && this.mem.set(parts[i]!, v));
       this.begin(this.mem.get('tsl_consent') ?? null);
       installNoise(this);
       this.on('frames', (list) => this.frames(list as Exception[]));
@@ -109,18 +122,23 @@ export class MobileClient extends DeviceClient {
     };
     const store: Store = {
       get: (k) => this.mem.get(k) ?? null,
-      set: (k, v) => (this.mem.set(k, v), KEYS.includes(k) && write(() => this.disk?.setItem(k, v))),
-      del: (k) => (this.mem.delete(k), KEYS.includes(k) && write(() => this.disk?.removeItem(k))),
+      set: (k, v) => (this.mem.set(k, v), kept(k) && write(() => this.disk?.setItem(k, v))),
+      del: (k) => (this.mem.delete(k), kept(k) && write(() => this.disk?.removeItem(k))),
     };
     return { ids: store, data: store };
   }
 
   restore(): void {
-    try {
-      this.adopt(JSON.parse(this.mem.get('tsl_q') ?? 'null') as Saved | null);
-    } catch {
-      // a queue that is not JSON at all is dropped
-    }
+    const slot = (k: string): Saved | null => {
+      try {
+        return JSON.parse(this.mem.get(k) ?? 'null') as Saved | null;
+      } catch {
+        return null;
+      }
+    };
+    // Before segments, `tsl_q` held the whole queue.
+    this.adopt(slot('tsl_q'));
+    for (const n of segments(this.mem.get('tsl_q'))) this.adopt(slot(`tsl_q.${n}`), n);
   }
 
   context(): Props {
@@ -139,7 +157,8 @@ export class MobileClient extends DeviceClient {
     return post(this.fetch, this.o.host + path, { body: zipped ?? body, headers }, this.o.requestTimeoutMs);
   }
 
-  queueChanged(): void {
+  queueChanged(gone?: Entry): void {
+    super.queueChanged(gone);
     if (!this.saving) this.saving = timer(() => this.save(), 1000);
   }
 
@@ -147,9 +166,11 @@ export class MobileClient extends DeviceClient {
   save(): Promise<unknown> {
     clearTimeout(this.saving);
     this.saving = undefined;
-    const saved = this.saved();
-    if (saved) this.s?.data.set('tsl_q', saved);
-    else this.s?.data.del('tsl_q');
+    const s = this.s?.data;
+    if (s) {
+      const index = JSON.stringify(this.persist((k, v) => s.set(k, v), (k) => s.del(k)));
+      if (index !== (s.get('tsl_q') ?? '[]')) index === '[]' ? s.del('tsl_q') : s.set('tsl_q', index);
+    }
     return this.writing;
   }
 }
@@ -263,8 +284,11 @@ export function start(options: unknown, storage: Storage | Promise<Storage | und
 
 export const getClient = (): MobileClient | undefined => G.__tasalio_rn__;
 
-export function track<N extends EventName>(name: N, properties?: EventProps<N>): void {
-  when((c) => coreTrack(c, name, properties));
+/** What one `track` call may set: `eventId` (a UUID) and `timestamp`, sent as given so a retried call is one event. */
+export type TrackOptions = Pick<CallOptions, 'eventId' | 'timestamp'>;
+
+export function track<N extends EventName>(name: N, properties?: EventProps<N>, options?: TrackOptions): void {
+  when((c) => coreTrack(c, name, properties, options));
 }
 
 /** A screen view: `$screen` with the screen's name, which also becomes `$route` on what follows, and a new trace for the screen. */

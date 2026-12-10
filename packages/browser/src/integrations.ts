@@ -43,13 +43,23 @@ export const pageviews = (): Integration =>
     const view = (type: string) => {
       if (here() === path && type !== 'back_forward_cache') return;
       report();
+      if (path) c.moved();
       path = here();
       c.pv = uuid();
       depth = 0;
       c.page.trace = sample(newTrace(), c.o.tracesSampleRate);
       const props: Props = { $pageview_id: c.pv, $navigation_type: type };
       if (document.querySelector('[data-tasalio-404]')) props['$not_found'] = true;
-      track(c, '$pageview', props, undefined, true);
+      // With cookielessMode never nothing leaves before optIn(): the landing page view waits, as it was at load (spec section 17).
+      if (c.consent !== 'granted' && c.o['cookielessMode'] === 'never') landing ??= [props, c.context(), now()];
+      else track(c, '$pageview', props, undefined, true);
+    };
+    let landing: [props: Props, context: Props, at: number] | undefined;
+    const land = (consent: unknown) => {
+      if (consent !== 'granted' || !landing) return;
+      const [props, context, timestamp] = landing;
+      landing = undefined;
+      track(c, '$pageview', props, { timestamp }, true, context);
     };
     c.view = view;
     const first = () => {
@@ -72,7 +82,7 @@ export const pageviews = (): Integration =>
     addEventListener('scroll', onScroll, { passive: true });
     const onShow = (e: PageTransitionEvent) => e.persisted && view('back_forward_cache');
     addEventListener('pageshow', onShow);
-    const off = [c.on('hide', report), onNavigate(() => c.routed || view('route'))];
+    const off = [c.on('hide', report), c.on('consent', land), onNavigate(() => c.routed || view('route'))];
     return () => {
       off.forEach((f) => f());
       document.removeEventListener('visibilitychange', onVisible);

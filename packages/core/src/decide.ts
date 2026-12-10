@@ -9,31 +9,44 @@ export interface Decision {
   code: string;
   categories?: string[];
   billing?: boolean;
+  /** Not ingest's answer but a captive portal's or a proxy's page: keep the queue until the network changes (spec section 15.1). */
+  network?: boolean;
 }
 
 const MONTHLY_HOLD = 21_600;
+const MAX_HOLD = 3600;
+
+export interface From {
+  /** A client runtime, where a redirect is a captive portal rather than a misconfigured endpoint. */
+  client?: boolean;
+  /** The response's Content-Type is text/html. */
+  html?: boolean;
+}
 
 /** spec/fixtures/responses.json as a function. */
-export function decide(status: number, body: unknown, retryAfter = 0, rateLimitCategories = ''): Decision {
+export function decide(status: number, body: unknown, retryAfter = 0, rateLimitCategories = '', from: From = {}): Decision {
   const b = isObj(body) ? body : {};
   const code = str(b['error'] ?? b['message'] ?? '') || (status ? `http_${status}` : 'network');
   if (status === 0) return { action: 'retry', wait: 0, code };
+  if (from.html || (from.client && status >= 300 && status < 400)) return { action: 'retry', wait: 0, code: 'portal', network: true };
   if (status < 300) return { action: 'drop', wait: 0, code: 'ok' };
   if (status < 400) return { action: 'shutdown', wait: 0, code: 'redirect' };
   if (status === 400) return { action: /gzip/i.test(code) ? 'degrade' : 'drop', wait: 0, code };
-  if (status === 401 || status === 403) return { action: 'shutdown', wait: 0, code };
+  // Only ingest's own envelope stops sending: a proxy's 403 is not about the key.
+  if (status === 401 || status === 403) return b['error'] || b['message'] ? { action: 'shutdown', wait: 0, code } : { action: 'retry', wait: 0, code, network: true };
   if (status === 413) return { action: 'split', wait: 0, code };
   if (status === 429) {
     const billing = /monthly_(error_|replay_)?cap_exceeded$/.test(code);
     const [secs = '', cats = ''] = rateLimitCategories.split(':', 2);
     const named = Number(secs) > 0 ? Number(secs) : retryAfter;
+    const wait = Math.min(named, MAX_HOLD);
     const categories = cats.split(';').map((c) => c.trim()).filter(Boolean);
-    const d: Decision = { action: 'hold', wait: billing ? Math.min(named || MONTHLY_HOLD, MONTHLY_HOLD) : named, code, billing };
+    const d: Decision = { action: 'hold', wait: billing ? Math.min(named || MONTHLY_HOLD, MONTHLY_HOLD) : wait, code, billing };
     if (categories.length) d.categories = categories;
     return d;
   }
   if (status < 500 && status !== 408) return { action: 'drop', wait: 0, code };
-  return { action: 'retry', wait: status === 503 || status === 408 ? retryAfter || 10 : retryAfter, code };
+  return { action: 'retry', wait: Math.min(status === 503 ? retryAfter || 10 : retryAfter, MAX_HOLD), code };
 }
 
 /** A hold covers the endpoint's own categories, narrowed (never widened) by the server's list. */

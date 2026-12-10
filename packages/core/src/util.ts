@@ -49,6 +49,21 @@ export function cut(s: string, max: number): string {
   return start === 0 ? s : out + s.slice(start);
 }
 
+/** The last `max` UTF-8 bytes of `s`, whole characters only: the end of a job's output is where it failed. */
+export function tail(s: string, max: number): string {
+  let n = 0;
+  let i = s.length;
+  while (i > 0) {
+    const c = s.charCodeAt(i - 1);
+    const pair = c >= 0xdc00 && c <= 0xdfff && i > 1 && (s.charCodeAt(i - 2) & 0xfc00) === 0xd800;
+    const size = pair ? 4 : c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+    if (n + size > max) break;
+    n += size;
+    i -= pair ? 2 : 1;
+  }
+  return cut(s.slice(i), max);
+}
+
 export function bytes(s: string): number {
   let n = 0;
   for (let i = 0; i < s.length; i++) {
