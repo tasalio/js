@@ -154,14 +154,18 @@ export class Ingest {
     }
   }
 
-  /** Requests that carried at least one record, per endpoint. */
-  count(endpoint: string): number {
+  /** Requests that carried at least one record, to one endpoint. */
+  carrying(endpoint: string): Recorded[] {
     return this.requests.filter((r) => {
       if (r.path !== endpoint) return false;
       const j = r.json;
       if (r.path === '/v1/batch') return ((j?.['batch'] as unknown[])?.length ?? 0) + ((j?.['identify'] as unknown[])?.length ?? 0) > 0;
       return true;
-    }).length;
+    });
+  }
+
+  count(endpoint: string): number {
+    return this.carrying(endpoint).length;
   }
 }
 
@@ -215,6 +219,11 @@ export function check(ex: Props, ingest: Ingest, extra: Seen): void {
   for (const entry of (ex['notSent'] as Props[]) ?? []) expect(ingest.wire[find(entry)], `notSent ${JSON.stringify(entry)}`).toBeFalsy();
   for (const [endpoint, n] of Object.entries((ex['requests'] as Record<string, number>) ?? {})) expect(ingest.count(endpoint), `requests ${endpoint}`).toBe(n);
   for (const [endpoint, n] of Object.entries((ex['itemCount'] as Record<string, number>) ?? {})) expect(ingest.wire.filter((w) => w.endpoint === endpoint && w.kind === 'item').length, `itemCount ${endpoint}`).toBe(n);
+  for (const [endpoint, want] of Object.entries((ex['bodies'] as Props) ?? {})) {
+    const sent = ingest.carrying(endpoint);
+    expect(sent.length, `bodies ${endpoint}`).toBeGreaterThan(0);
+    for (const r of sent) expect(matches(want, r.json, memory), `bodies ${endpoint}: ${r.text.slice(0, 500)}`).toBe(true);
+  }
   if (ex['first']) expect(ingest.requests.find((r) => ingest.count(r.path) > 0 && r.path !== '/v1/config')?.path, 'first').toBe(ex['first']);
   if ('exitCode' in ex) expect(extra.exitCode, 'exitCode').toBe(ex['exitCode']);
   for (const secret of (ex['neverSent'] as string[]) ?? []) {

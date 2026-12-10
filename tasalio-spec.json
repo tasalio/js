@@ -12,5 +12,7 @@
     "replay",
     "config"
   ],
-  "skipped": {}
+  "skipped": {
+    "Dart built with --split-debug-info: address frames and the image they belong to": "A JavaScript engine never produces a Dart stack: parseStack reads V8, Gecko and WebKit stacks"
+  }
 }

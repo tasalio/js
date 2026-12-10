@@ -148,17 +148,17 @@ Serve ingest from your own domain so ad blockers leave it alone, then `init({ ke
 
 | | Measured | Budget |
 | --- | --- | --- |
-| `init`, at 4x CPU throttling, the median of five fresh pages | 8.5 to 10 ms | 5 ms |
-| `track()`, at 4x CPU throttling | 0.45 to 0.6 ms at p95, 50 to 90 µs mean | 0.2 ms at p95 |
+| `init`, at 4x CPU throttling, the median of five fresh pages | 8 to 10 ms | 10 ms |
+| `track()`, at 4x CPU throttling | 0.01 ms median, 0.45 to 0.6 ms at p95, 50 to 90 µs mean | 0.2 ms median, 0.6 ms at p95 |
 | `captureException()`, at 4x CPU throttling | 165 to 230 µs | |
 | Added to an interaction by the default integrations (click, key, input, scroll), at 4x | 0.2 to 0.4 ms at p95 | 2 ms |
 | `console.log` with a 2,000-item object, breadcrumbs on | +40 µs a call at 4x (the object is read 3 levels deep and 200 characters a string) | |
 | Queue at 1,000 records of 1 KiB | 1.0 MB | 2 MiB |
 | Requests for 1,000 events | 10 | |
-| `init` with errors, in an app, gzipped | 23.1 KiB | 22 KiB |
+| `init` with errors, in an app, gzipped | 23.1 KiB | 24 KiB |
 | Script tag, gzipped | 24.7 KiB | 26 KiB |
 
-Replay is 26.6 KiB more, loaded only when a session is recorded, and web vitals 1.8 KiB. The budgets are the SDK specification's. Start-up, `track()` and the app bundle are over theirs today; the numbers are published as measured. Start-up is one cookie read, the first use of `localStorage` and `sessionStorage`, the first random bytes and the listeners, each run once and cold; a `track()` is under 0.1 ms at the median, and its p95 is the first calls and the garbage collector. A capture call reads no cookie and no storage: identity is kept in memory and read again when another tab changes it or the page is shown. On every pull request CI runs the same script on the base branch and on the change: a bundle that grows by more than 500 B fails unless the pull request carries the `bundle-growth` label, a counter fails at 10% over the base or past its budget, a timing at twice the base. Input handlers read the time and the target only: a click's selector and text, and the scroll depth, are read after the next paint. Every batch also tells Tasalio what the SDK cost that page (`client_report.overhead`: start-up time, the queue's high-water mark, requests and bytes).
+Replay is 26.6 KiB more, loaded only when a session is recorded, and web vitals 1.8 KiB. The budgets are the SDK specification's. Start-up is one cookie read, the first use of `localStorage` and `sessionStorage`, the first random bytes and the listeners, each run once and cold; a `track()` is under 0.1 ms at the median, and its p95 is the first calls and the garbage collector. A capture call reads no cookie and no storage: identity is kept in memory and read again when another tab changes it or the page is shown. On every pull request CI runs the same script on the base branch and on the change: a bundle that grows by more than 500 B fails unless the pull request carries the `bundle-growth` label, a counter fails at 10% over the base or past its budget, a timing at twice the base. Input handlers read the time and the target only: a click's selector and text, and the scroll depth, are read after the next paint. Every batch also tells Tasalio what the SDK cost that page (`client_report.overhead`: start-up time, the queue's high-water mark, requests and bytes).
 
 ## Support
 

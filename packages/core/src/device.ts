@@ -287,7 +287,7 @@ export function setConsent(c: DeviceClient, consent: Consent): void {
   if (consent === 'granted') c.open();
   else {
     const s = c.s;
-    if (s) for (const k of ['tsl_did', 'tsl_ses', 'tsl_uid', 'tsl_props', c.qkey]) s.ids.del(k), s.data.del(k);
+    if (s) for (const k of ['tsl_did', 'tsl_ses', 'tsl_uid', 'tsl_props', 'tsl_app', c.qkey]) s.ids.del(k), s.data.del(k);
     c.forget();
     if (s) c.unpersist((k) => s.data.del(k));
     c.s = c.user = undefined;

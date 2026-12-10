@@ -8,8 +8,10 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as sdk from '../packages/node/src/index';
 import privacy from '../spec/fixtures/privacy.json';
+import spec from '../packages/node/tasalio-spec.json';
 import { check, Ingest, options, pattern, run, scenarios, type Call, type Props, type Scenario, type Step } from './runner';
 
+const skip: Record<string, string> = spec.skipped;
 const has = (steps: Step[], names: string[]): boolean => steps.some((s) => names.includes(s.do) || has(s.steps ?? [], names));
 
 /**
@@ -68,12 +70,13 @@ describe('node fixtures', () => {
     for (const k of Object.keys(process.env)) if (!(k in env)) delete process.env[k];
   });
 
-  for (const s of scenarios(['common', 'server', 'otlp', 'heartbeats', 'config'])) {
-    it(s.name, async () => {
+  for (const s of scenarios(['common', 'server', 'otlp', 'heartbeats', 'scheduler', 'config'])) {
+    (skip[s.name] ? it.skip : it)(s.name, async () => {
       const ingest = new Ingest(s.respond, { body: s.config, status: s.configStatus, lib: 'tasalio-node' });
       if (has(s.steps, ['signal', 'crash'])) return check(s.expect ?? {}, ingest, { logged: [], exitCode: await inProcess(s, ingest) });
-      // heartbeats.json runs on the runner's clock: retry waits, held answers and startHeartbeat's timer.
-      if (s.ordered) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+      // heartbeats.json, and a scenario that moves the clock, run on the runner's clock: retry waits, held answers and startHeartbeat's timer.
+      const fake = s.ordered || has(s.steps, ['advance']);
+      if (fake) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
       const logged: string[] = [];
       const logger = { debug: () => logged.push('debug'), info: () => logged.push('info'), warn: () => logged.push('warn'), error: () => logged.push('error') };
       const base: Props = { key: 'tsl_sk_test', host: 'https://ingest.test', transport: ingest.transport, logger, processHandlers: false, sourceContextLines: 0 };
@@ -90,7 +93,8 @@ describe('node fixtures', () => {
       const settle = async <T>(p: Promise<T>): Promise<T> => {
         let done = false;
         void p.finally(() => (done = true)).catch(() => {});
-        while (s.ordered && !done) await vi.advanceTimersByTimeAsync(500);
+        // A send that needs no wait settles at once, so the clock moves only as far as the scenario says.
+        for (let step = 0; fake && !done; step = 500) await vi.advanceTimersByTimeAsync(step);
         return p;
       };
       sdk.init({ ...base, ...given } as sdk.NodeOptions);
@@ -112,6 +116,16 @@ describe('node fixtures', () => {
             return void c.checkIn(a[0] as string, a[1] as number, a[2] as sdk.CheckInOptions);
           case 'startHeartbeat':
             return void (beat = c.startHeartbeat(String(a[0]), a[1] as { intervalMs?: number }));
+          case 'scheduledJob': {
+            const [name, schedule, handle] = a as [string, string | { every: number }, string?];
+            let job!: () => unknown;
+            const cron = sdk.instrumentCron({ schedule: (_expr: string, fn: () => unknown) => void (job = fn) }, handle ? { [name]: handle } : {});
+            // node-cron has no interval schedule: an app writes one as a cron expression, with a seconds field under a minute.
+            const { every } = schedule as { every: number };
+            const expr = typeof schedule === 'string' ? schedule : every < 60 ? `*/${every} * * * * *` : every % 3600 ? `*/${every / 60} * * * *` : `0 */${every / 3600} * * *`;
+            cron.schedule(expr, () => nested(step.steps ?? []), { name } as never);
+            return job();
+          }
           case 'heartbeat.tick':
             return beat!.tick();
           case 'heartbeat.stop':

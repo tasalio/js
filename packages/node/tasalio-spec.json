@@ -11,7 +11,18 @@
     "server",
     "otlp",
     "heartbeats",
-    "config"
+    "config",
+    "scheduler"
   ],
-  "skipped": {}
+  "skipped": {
+    "Dart built with --split-debug-info: address frames and the image they belong to": "A JavaScript engine never produces a Dart stack: parseStack reads V8, Gecko and WebKit stacks",
+    "key: a Rails filter_parameters string matches as a substring": "No Rails adapter in a JavaScript SDK",
+    "key: a Rails filter_parameters Regexp is a pattern": "No Rails adapter in a JavaScript SDK",
+    "key: Laravel's dontFlash is an exact name": "No Laravel adapter in a JavaScript SDK",
+    "key: Laravel's dontFlash matches no other key": "No Laravel adapter in a JavaScript SDK",
+    "key: Symfony's password_parameter is an exact name": "No Symfony adapter in a JavaScript SDK",
+    "key: Django's sensitive_post_parameters are words of the key list": "No Django adapter in a JavaScript SDK",
+    "a framework proxy is sent as its type name": "No JavaScript framework hands out a context-local proxy that raises when read: a request is a plain object, sent as its type name like any other",
+    "a scheduled job on an interval sends interval_seconds, never a number in schedule": "node-cron, cron and node-schedule take only cron expressions and dates: no scheduler the SDK hooks has an interval schedule"
+  }
 }

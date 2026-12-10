@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import hostile from '../spec/fixtures/hostile.json';
+import spec from '../packages/node/tasalio-spec.json';
 import * as sdk from '../packages/node/src/index';
 import { check, Ingest, options as named, value, type Props } from './runner';
 
@@ -86,8 +87,9 @@ afterEach(async () => {
 });
 
 describe('hostile fixtures', () => {
+  const skip: Record<string, string> = spec.skipped;
   for (const c of (hostile as { cases: Case[] }).cases.filter((c) => c.capability !== 'browser')) {
-    it(c.name, async () => {
+    (skip[c.name] ? it.skip : it)(c.name, async () => {
       problems.length = 0;
       sideEffects = 0;
       process.on('warning', onWarning);

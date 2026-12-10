@@ -55,8 +55,6 @@ export interface DispatcherOptions {
   online?: () => boolean;
   /** The queue changed; with an entry, that entry left it. */
   changed?: (gone?: Entry) => void;
-  /** Send `sent_at`, so ingest corrects a device clock that is off (spec section 15.2). */
-  sentAt?: boolean;
   /** A client runtime: a redirect is a captive portal, not a misconfigured endpoint. */
   client?: boolean;
   /** Records in one request (spec section 15.2). */
@@ -204,7 +202,8 @@ export class Dispatcher {
     return waits.length ? Math.min(...waits) : -1;
   }
 
-  private hold(cats: readonly string[], seconds: number, floor: boolean): void {
+  /** `firm`: the server set the wait, so neither an explicit flush nor coming online lifts it. */
+  private hold(cats: readonly string[], seconds: number, floor: boolean, firm: boolean): void {
     for (const c of cats) {
       const n = (this.strikes.get(c) ?? 0) + 1;
       this.strikes.set(c, n);
@@ -213,7 +212,7 @@ export class Dispatcher {
       const server = Math.min(seconds * 1000, 21_600_000);
       const wait = floor ? Math.max(server, local) : server || local;
       this.until.set(c, Math.max(this.until.get(c) ?? 0, mono() + wait));
-      if (server) this.firm.set(c, this.until.get(c)!);
+      if (firm) this.firm.set(c, this.until.get(c)!);
     }
   }
 
@@ -318,7 +317,8 @@ export class Dispatcher {
       r.path === '/v1/errors'
         ? `{"errors":[${parts}]`
         : `{"batch":[${entries.filter((e) => e.c === 'event').map((e) => e.s)}],"identify":[${entries.filter((e) => e.c === 'identify').map((e) => e.s)}]`;
-    body += `,"context":${this.o.context}${this.o.sentAt ? `,"sent_at":"${iso()}"` : ''}`;
+    // `sent_at` lets ingest correct a clock that is off, a server's as much as a phone's (spec section 15.2).
+    body += `,"context":${this.o.context},"sent_at":"${iso()}"`;
     // A client says what it cost its host with its first batch and then once a minute.
     const overhead = !!this.o.client && mono() - this.reported >= 60_000;
     if (r.path !== '/v1/batch' || !(this.counts.size || overhead)) return { body: body + '}' };
@@ -397,8 +397,7 @@ export class Dispatcher {
         }
         if (d.action === 'hold') {
           const cats = held(r.cats, d.categories);
-          this.hold(cats, d.wait, false);
-          for (const c of cats) this.firm.set(c, this.until.get(c)!);
+          this.hold(cats, d.wait, false, true);
           if (d.billing && !this.billingSaid) {
             this.billingSaid = true;
             this.o.log.error(`monthly cap reached (${d.code}); retrying every six hours at most`);
@@ -420,7 +419,7 @@ export class Dispatcher {
           await sleep(Math.max(d.wait * 1000, 200 * 2 ** tries));
           continue;
         }
-        this.hold(r.cats, d.wait, true);
+        this.hold(r.cats, d.wait, true, d.wait > 0 && !d.local);
         this.schedule(this.nextIn());
         return 'retry';
       }

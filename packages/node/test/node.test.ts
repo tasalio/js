@@ -468,7 +468,7 @@ it('past 100 check-ins waiting the newest is dropped, so a start already queued 
   expect(warned.join()).toMatch(/100 check-ins waiting/);
 });
 
-it('scheduler hooks check in only the jobs the app gave a handle, with the job\'s schedule; every named job only when asked', async () => {
+it('scheduler hooks check in only the jobs the app gave a handle, with the job\'s schedule', async () => {
   const sentIns: Record<string, unknown>[] = [];
   const warned: string[] = [];
   sdk.init({
@@ -487,20 +487,17 @@ it('scheduler hooks check in only the jobs the app gave a handle, with the job\'
   const schedule = sdk.instrumentNodeSchedule({ scheduleJob: (...a: unknown[]) => void jobs.push(a[a.length - 1] as () => unknown) }, handles);
   schedule.scheduleJob('backup', { rule: '30 2 * * *', tz: 'Europe/Amsterdam' }, () => 'backed up');
   schedule.scheduleJob('15 * * * *', () => 'no name');
-  const every = sdk.instrumentCron({ schedule: (_expr: string, fn: () => unknown) => void jobs.push(fn) }, {}, { all: true });
-  every.schedule('0 4 * * *', () => 'cleaned', { name: 'Clean Up' } as never);
   const results: unknown[] = [];
   for (const j of jobs) results.push(await j());
-  expect(results).toEqual(['synced', 'polled', 'unnamed', 'no handle', 'digested', 'backed up', 'no name', 'cleaned']);
+  expect(results).toEqual(['synced', 'polled', 'unnamed', 'no handle', 'digested', 'backed up', 'no name']);
   await sdk.flush();
   expect(sentIns.map((c) => [c['handle'], c['status']])).toEqual([
-    ['nightly-sync', 'start'], ['nightly-sync', 'ok'], ['weekly-digest', 'start'], ['weekly-digest', 'ok'], ['backup', 'start'], ['backup', 'ok'], ['clean-up', 'start'], ['clean-up', 'ok'],
+    ['nightly-sync', 'start'], ['nightly-sync', 'ok'], ['weekly-digest', 'start'], ['weekly-digest', 'ok'], ['backup', 'start'], ['backup', 'ok'],
   ]);
   expect(sentIns.filter((c) => c['status'] === 'start').map((c) => c['monitor'])).toEqual([
     { name: 'Nightly Sync!', schedule: '0 3 * * *', timezone: 'Europe/Amsterdam' },
     { name: 'digest', schedule: '0 9 * * 1', timezone: 'UTC' },
     { name: 'backup', schedule: '30 2 * * *', timezone: 'Europe/Amsterdam' },
-    { name: 'Clean Up', schedule: '0 4 * * *' },
   ]);
   expect(typeof sentIns[1]!['durationMs']).toBe('number');
   expect(warned.join()).toMatch(/poller.*more often than once a minute/);

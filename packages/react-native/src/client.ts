@@ -28,7 +28,8 @@ export interface MobileOptions extends DeviceOptions {
 
 // No `tsl_ses`: each cold start begins a new session (spec section 4.5), so it lives in memory only.
 // `tsl_q` lists the stored segments of the unsent queue, `tsl_q.<n>` each: a save writes only what is new.
-const KEYS = ['tsl_did', 'tsl_uid', 'tsl_props', 'tsl_consent', 'tsl_q'];
+// `tsl_app` is the version and build of the last launch.
+const KEYS = ['tsl_did', 'tsl_uid', 'tsl_props', 'tsl_consent', 'tsl_q', 'tsl_app'];
 const kept = (k: string) => KEYS.includes(k) || k.startsWith('tsl_q.');
 const segments = (index: string | undefined): number[] => {
   try {
@@ -57,6 +58,8 @@ export class MobileClient extends DeviceClient {
   private disk?: Storage;
   private saving?: ReturnType<typeof setTimeout>;
   private writing: Promise<unknown> = Promise.resolve();
+  /** Storage held a device id when it was read. */
+  private known = false;
 
   /**
    * `info` is the device's context, read again when it may have changed. `front` settles when the app next comes
@@ -94,6 +97,7 @@ export class MobileClient extends DeviceClient {
         this.disk = undefined;
         this.log.warn('storage could not be read: identity and unsent records last until the app closes, and what is stored is left as it is');
       });
+      this.known = this.mem.has('tsl_did');
       this.begin(this.mem.get('tsl_consent') ?? null);
       installNoise(this);
       this.on('frames', (list) => this.frames(list as Exception[]));
@@ -104,6 +108,22 @@ export class MobileClient extends DeviceClient {
     this.ready = this.loaded
       .then(() => remoteConfig(this, (url) => this.fetch(url, { headers: { Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` } })))
       .then(() => undefined, () => undefined);
+  }
+
+  /**
+   * `$app_install` on the first launch ever, `$app_update` on the first on another version or build (spec section 8).
+   * Only from storage that was read: unread storage cannot tell a new install from an old one. A device the SDK knew
+   * before it kept versions sends neither.
+   */
+  launched(): void {
+    if (!this.disk || !this.s) return;
+    const now = JSON.stringify([this.info['$app_version'] ?? null, this.info['$app_build'] ?? null]);
+    const last = this.mem.get('tsl_app');
+    if (last === now) return;
+    const [version, build] = attempt(() => JSON.parse(last ?? '[]') as unknown[], []);
+    if (last === undefined && !this.known) coreTrack(this, '$app_install', {}, undefined, true);
+    else if (version != null && this.info['$app_version'] != null) coreTrack(this, '$app_update', { $previous_version: version, $previous_build: build }, undefined, true);
+    this.s.data.set('tsl_app', now);
   }
 
   /**
@@ -264,6 +284,9 @@ export const network = (): Integration =>
     }),
   );
 
+/** `$app_install` and `$app_update`, once storage is read. */
+export const launches = (): Integration => integration('launches', (c) => c.launched());
+
 /** Console lines as breadcrumbs, bounded, for the next error. */
 export const breadcrumbs = (): Integration => integration('breadcrumbs', (c) => consoleCrumbs(c));
 
@@ -307,21 +330,37 @@ export function track<N extends EventName>(name: N, properties?: EventProps<N>, 
  * the screen. A name that is a path or a deep link is reduced like a page URL once its campaign is read (spec
  * section 19.4), so a magic link's token is never sent.
  */
+/** The campaign parameters of a link's query (contracts/campaign-params.json); the rest of it is never read. */
+function campaign(url: string): Props {
+  const out: Props = {};
+  for (const pair of (url.split('#')[0]!.split('?')[1] ?? '').split('&')) {
+    const [k, v = ''] = pair.split('=');
+    if (/^utm_(source|medium|campaign|term|content)$/.test(k!)) out[k!] = attempt(() => decodeURIComponent(v.replace(/\+/g, ' ')), v);
+  }
+  return out;
+}
+
 export function screen(name: string, properties?: Record<string, unknown>): void {
   when((c) => {
     if (typeof name !== 'string' || !name) return c.log.warn('screen needs a name; nothing was sent');
-    const campaign: Props = {};
     const link = /^\/|^[a-z][a-z\d+.-]*:\/\//i.test(name);
-    if (link)
-      for (const pair of (name.split('#')[0]!.split('?')[1] ?? '').split('&')) {
-        const [k, v = ''] = pair.split('=');
-        if (/^utm_(source|medium|campaign|term|content)$/.test(k!)) campaign[k!] = attempt(() => decodeURIComponent(v.replace(/\+/g, ' ')), v);
-      }
     const shown = link ? reduceUrl(name, reducePage) : name;
     crumb(c, c.page, { category: 'navigation', data: { from: c.screen, to: shown } });
     c.screen = c.page.route = shown;
     c.page.trace = sample(newTrace(), c.o.tracesSampleRate);
-    coreTrack(c, '$screen', { ...campaign, ...(isObj(properties) ? properties : {}), $screen_name: shown }, undefined, true);
+    coreTrack(c, '$screen', { ...(link ? campaign(name) : {}), ...(isObj(properties) ? properties : {}), $screen_name: shown }, undefined, true);
+  });
+}
+
+/**
+ * `$deep_link`: the app was opened by `url`. It is sent reduced like a page URL, with its campaign in the context
+ * (spec section 8). The lifecycle integration calls it for every link the app is opened by.
+ */
+export function deepLink(url: string): void {
+  when((c) => {
+    if (typeof url !== 'string' || !url) return;
+    const route = c.scope().route;
+    coreTrack(c, '$deep_link', { $url: reduceUrl(url, reducePage) }, undefined, true, { ...c.context(), ...(route ? { $route: route } : {}), ...campaign(url) });
   });
 }
 

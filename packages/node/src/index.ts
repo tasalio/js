@@ -469,17 +469,14 @@ export function wrapHandler<E, C, R>(handler: (event: E, context: C) => R | Prom
       }
     });
 }
-/** `all: true` checks in every named job, under the handle made from its name; by default only the jobs given a handle do. */
-export interface SchedulerOptions {
-  all?: boolean;
-}
-
 /**
  * The job as a heartbeat (spec section 11): it checks in to the handle the app gave its name in `handles` (or a
- * heartbeat's token), with its own schedule and timezone as the monitor's. A job the app gave no handle runs as it was.
+ * heartbeat's token), with its own schedule and timezone as the monitor's. With `heartbeats: 'all'` every named job
+ * checks in, under the handle made from its name. Any other job runs as it was.
  */
-function scheduled<F>(name: unknown, expr: unknown, timezone: unknown, fn: F, handles: Record<string, string>, { all }: SchedulerOptions): F {
+function scheduled<F>(name: unknown, expr: unknown, timezone: unknown, fn: F, handles: Record<string, string>): F {
   if (typeof name !== 'string' || typeof fn !== 'function') return fn;
+  const all = G.__tasalio_node__?.o['heartbeats'] === 'all';
   const handle = handles[name] ?? (all ? name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 64) : undefined);
   if (!handle) return fn;
   const fields = typeof expr === 'string' ? expr.trim().split(/\s+/) : [];
@@ -495,27 +492,27 @@ function scheduled<F>(name: unknown, expr: unknown, timezone: unknown, fn: F, ha
 }
 
 /** node-cron: `instrumentCron(cron, { 'nightly sync': 'nightly-sync' })`, for jobs scheduled with that `name`. */
-export function instrumentCron<T extends { schedule: (...a: never[]) => unknown }>(cron: T, handles: Record<string, string> = {}, options: SchedulerOptions = {}): T {
+export function instrumentCron<T extends { schedule: (...a: never[]) => unknown }>(cron: T, handles: Record<string, string> = {}): T {
   const schedule = cron.schedule as unknown as (expr: string, fn: unknown, o?: { name?: string; timezone?: string }) => unknown;
-  (cron as unknown as { schedule: typeof schedule }).schedule = (expr, fn, o) => schedule.call(cron, expr, scheduled(o?.name, expr, o?.timezone, fn, handles, options), o);
+  (cron as unknown as { schedule: typeof schedule }).schedule = (expr, fn, o) => schedule.call(cron, expr, scheduled(o?.name, expr, o?.timezone, fn, handles), o);
   return cron;
 }
 
 /** The `cron` package: `instrumentCronJob(CronJob, { 'nightly sync': 'nightly-sync' })`, for jobs made with `CronJob.from({ name, … })`. */
-export function instrumentCronJob<T extends { from: (params: never) => unknown }>(CronJob: T, handles: Record<string, string> = {}, options: SchedulerOptions = {}): T {
+export function instrumentCronJob<T extends { from: (params: never) => unknown }>(CronJob: T, handles: Record<string, string> = {}): T {
   const from = CronJob.from as unknown as (params: Props) => unknown;
-  (CronJob as unknown as { from: typeof from }).from = (p) => from.call(CronJob, isObj(p) ? { ...p, onTick: scheduled(p['name'], p['cronTime'], p['timeZone'], p['onTick'], handles, options) } : p);
+  (CronJob as unknown as { from: typeof from }).from = (p) => from.call(CronJob, isObj(p) ? { ...p, onTick: scheduled(p['name'], p['cronTime'], p['timeZone'], p['onTick'], handles) } : p);
   return CronJob;
 }
 
 /** node-schedule: `instrumentNodeSchedule(schedule, { 'nightly sync': 'nightly-sync' })`, for `scheduleJob(name, rule, fn)`. */
-export function instrumentNodeSchedule<T extends { scheduleJob: (...a: never[]) => unknown }>(schedule: T, handles: Record<string, string> = {}, options: SchedulerOptions = {}): T {
+export function instrumentNodeSchedule<T extends { scheduleJob: (...a: never[]) => unknown }>(schedule: T, handles: Record<string, string> = {}): T {
   const scheduleJob = schedule.scheduleJob as unknown as (...a: unknown[]) => unknown;
   (schedule as unknown as { scheduleJob: typeof scheduleJob }).scheduleJob = (...a) => {
     if (a.length < 3) return scheduleJob.apply(schedule, a);
     const [name, rule, fn, ...rest] = a;
     const spec = isObj(rule) ? rule : { rule };
-    return scheduleJob.call(schedule, name, rule, scheduled(name, spec['rule'], spec['tz'], fn, handles, options), ...rest);
+    return scheduleJob.call(schedule, name, rule, scheduled(name, spec['rule'], spec['tz'], fn, handles), ...rest);
   };
   return schedule;
 }

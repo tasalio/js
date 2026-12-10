@@ -25,9 +25,14 @@ import responses from '../spec/fixtures/responses.json';
 import sampling from '../spec/fixtures/sampling.json';
 import stacks from '../spec/fixtures/stacks.json';
 import traits from '../spec/fixtures/traits.json';
+import browserSpec from '../tasalio-spec.json';
+import nodeSpec from '../packages/node/tasalio-spec.json';
 
 type Case = Record<string, unknown>;
 type Props = Record<string, unknown>;
+/** Cases no package here can run, each with its reason in a tasalio-spec.json. */
+const skipped: Record<string, string> = { ...browserSpec.skipped, ...nodeSpec.skipped };
+const fixture = (name: string, fn: () => void) => (skipped[name] ? it.skip : it)(name, fn);
 
 describe('responses.json', () => {
   for (const c of responses.cases as Case[]) {
@@ -53,10 +58,11 @@ describe('responses.json', () => {
   }
 });
 
-it('408 is retried like 503, on the local schedule unless a proxy names a wait', () => {
-  expect(decide(408, null, 0)).toMatchObject({ action: 'retry', wait: 0 });
-  expect(decide(408, null, 30)).toMatchObject({ action: 'retry', wait: 30 });
-  expect(decide(503, null, 0)).toMatchObject({ action: 'retry', wait: 10 });
+it('408 and 503 without Retry-After wait a local 10 s; with it, the server\'s wait', () => {
+  expect(decide(408, null, 0)).toMatchObject({ action: 'retry', wait: 10, local: true });
+  expect(decide(503, null, 0)).toMatchObject({ action: 'retry', wait: 10, local: true });
+  expect(decide(408, null, 30)).toMatchObject({ action: 'retry', wait: 30, local: false });
+  expect(decide(503, null, 30)).toMatchObject({ action: 'retry', wait: 30, local: false });
 });
 
 describe('privacy.json', () => {
@@ -70,11 +76,11 @@ describe('privacy.json', () => {
     key: (s, c) => sensitive(s, (c['redactedKeys'] as string[]).map(pattern)),
   };
   for (const c of (privacy.cases as Case[]).filter((c) => c['kind'] !== 'headers'))
-    it(String(c['name']), () => expect(reduce[String(c['kind'])]!(String(c['in']), c)).toBe(c['out'] ?? c['filtered']));
+    fixture(String(c['name']), () => expect(reduce[String(c['kind'])]!(String(c['in']), c)).toBe(c['out'] ?? c['filtered']));
 });
 
 describe('stacks.json', () => {
-  for (const c of stacks.cases as Case[]) it(String(c['name']), () => expect(parseStack(c['stack'])).toEqual(c['frames']));
+  for (const c of stacks.cases as Case[]) fixture(String(c['name']), () => expect(parseStack(c['stack'])).toEqual(c['frames']));
 });
 
 describe('traits.json', () => {
@@ -292,6 +298,18 @@ describe('dispatcher', () => {
     expect(d.isHeld(['error'])).toBe(true);
     d.online();
     expect(d.isHeld(['error'])).toBe(false);
+  });
+
+  it('a 503 without Retry-After holds 10 s, which an explicit flush lifts; one with it holds through a flush', async () => {
+    let r = reply(503);
+    const d = make(async () => r);
+    d.push('event', event());
+    expect(await d.flush()).toBe(false);
+    expect(d.nextIn()).toBeGreaterThan(9000);
+    expect(d.isHeld(['event'], true)).toBe(false);
+    r = reply(503, { retryAfter: 60 });
+    expect(await d.flush(true)).toBe(false);
+    expect(d.isHeld(['event'], true)).toBe(true);
   });
 
   it('an endpoint that never answers is backed off further, not retried every 3 seconds', async () => {

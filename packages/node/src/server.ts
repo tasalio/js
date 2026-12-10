@@ -30,8 +30,11 @@ export interface ServerOptions extends CommonOptions {
   logLevel?: LogLevel | 'off';
   /** Log lines a second, in bursts of ten times as many; the rest are dropped and counted. Default 1000; 0 turns it off. `TASALIO_MAX_LOGS_PER_SECOND`. */
   maxLogsPerSecond?: number;
-  /** Heartbeat check-ins. Default `true`, and `false` when `environment` is development, dev, local, test or testing. `TASALIO_HEARTBEATS`. */
-  heartbeats?: boolean;
+  /**
+   * Heartbeat check-ins. Default `true`, and `false` when `environment` is development, dev, local, test or testing.
+   * `'all'` also checks in every scheduled job by its name, and sends nothing in those environments either. `TASALIO_HEARTBEATS`.
+   */
+  heartbeats?: boolean | 'all';
   /** The values of environment variables with a secret's name become `[Filtered]` wherever they appear. Default `true`. */
   redactEnvValues?: boolean;
   /** Request headers an error carries besides the seven safe ones. A secret's or an address's is still left out. */
@@ -75,13 +78,13 @@ export interface Als<T> {
 
 const SCHEMA = {
   initialScope: 'o', captureConsole: 'x', processHandlers: 'b', spool: 's', contextLines: 'n', sourceContextLines: 'n', logLevel: 's', maxLogsPerSecond: 'n',
-  heartbeats: 'b', handleSignals: 'b', redactEnvValues: 'b', requestHeaders: 'a', serverName: 's',
+  heartbeats: 'x', handleSignals: 'b', redactEnvValues: 'b', requestHeaders: 'a', serverName: 's',
 } as const;
 type Env = (name: string) => string | undefined;
 const env: Env = (name) => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[name] || undefined;
 /** Spec section 23, in its order. The pull request head needs the event file, which edge cannot read, so GITHUB_SHA stands for it. */
 const RELEASE_VARS = [
-  'TASALIO_RELEASE', 'VERCEL_GIT_COMMIT_SHA', 'CF_PAGES_COMMIT_SHA', 'RENDER_GIT_COMMIT', 'RAILWAY_GIT_COMMIT_SHA', 'HEROKU_SLUG_COMMIT', 'HEROKU_BUILD_COMMIT', 'SOURCE_VERSION',
+  'TASALIO_RELEASE', 'VERCEL_GIT_COMMIT_SHA', 'CF_PAGES_COMMIT_SHA', 'RENDER_GIT_COMMIT', 'RAILWAY_GIT_COMMIT_SHA', 'HEROKU_SLUG_COMMIT', 'HEROKU_BUILD_COMMIT', 'SOURCE_VERSION', 'KAMAL_VERSION',
   'GITHUB_SHA', 'CI_MERGE_REQUEST_SOURCE_BRANCH_SHA', 'CI_COMMIT_SHA', 'BITBUCKET_COMMIT', 'CIRCLE_SHA1', 'BUILD_SOURCEVERSION', 'CODEBUILD_RESOLVED_SOURCE_VERSION', 'AWS_COMMIT_ID',
   'BUILDKITE_COMMIT', 'DRONE_COMMIT_SHA', 'SEMAPHORE_GIT_SHA', 'CIRRUS_CHANGE_IN_REPO', 'CM_COMMIT', 'GIT_CLONE_COMMIT_HASH', 'TRAVIS_PULL_REQUEST_SHA', 'COMMIT_REF', 'GIT_COMMIT', 'BUILD_VCS_NUMBER',
 ];
@@ -100,7 +103,7 @@ export function withEnv(input: unknown, env: Env): Props {
   const flag = (v: string | undefined) => (v === undefined ? undefined : !/^(0|false|off|no)$/i.test(v));
   fill('enabled', flag(env('TASALIO_ENABLED')));
   fill('debug', flag(env('TASALIO_DEBUG')));
-  fill('heartbeats', flag(env('TASALIO_HEARTBEATS')));
+  fill('heartbeats', env('TASALIO_HEARTBEATS')?.toLowerCase() === 'all' ? 'all' : flag(env('TASALIO_HEARTBEATS')));
   fill('handleSignals', flag(env('TASALIO_HANDLE_SIGNALS')));
   fill('logLevel', env('TASALIO_LOG_LEVEL')?.toLowerCase());
   const logs = Number(env('TASALIO_MAX_LOGS_PER_SECOND'));
@@ -182,10 +185,12 @@ export class ServerClient extends Core {
     super(withEnv(options, env), lib, VERSION, false, SCHEMA, { flushAt: 100, maxQueueSize: 10_000, logLevel: 'info', maxLogsPerSecond: 1000, redactEnvValues: true, requestHeaders: [] });
     this.floor = this.o['logLevel'] === 'off' ? Infinity : (SEVERITY[this.o['logLevel'] as LogLevel] ?? SEVERITY.info);
     this.logTokens = [Number(this.o['maxLogsPerSecond']) * 10, mono()];
-    this.beating = this.o.enabled && ((this.o.$given['heartbeats'] as boolean | undefined) ?? !DEV.includes(this.o.environment));
+    const beats = this.o.$given['heartbeats'];
+    this.beating = this.o.enabled && (beats === true || (beats !== false && !DEV.includes(this.o.environment)));
     if (this.o['redactEnvValues'])
       for (const [name, v] of Object.entries((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {}))
-        if (v && !/^\d+$/.test(v) && bytes(v) >= 12 && sensitive(name, this.redact)) this.secrets.push(v);
+        // The working directory matches `pwd`, and as a secret it would filter every path in every stack.
+        if (v && name !== 'PWD' && name !== 'OLDPWD' && !/^\d+$/.test(v) && bytes(v) >= 12 && sensitive(name, this.redact)) this.secrets.push(v);
     this.fetch = (this.o.transport as Fetch | undefined) ?? io.fetch ?? (globalThis.fetch.bind(globalThis) as Fetch);
     this.zip = io.zip ?? gzip;
     const seed = isObj(this.o['initialScope']) ? this.o['initialScope'] : {};

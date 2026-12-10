@@ -11,6 +11,8 @@ export interface Decision {
   billing?: boolean;
   /** Not ingest's answer but a captive portal's or a proxy's page: keep the queue until the network changes (spec section 15.1). */
   network?: boolean;
+  /** No header set `wait`, so an explicit flush lifts it (spec section 16.2). */
+  local?: boolean;
 }
 
 const MONTHLY_HOLD = 21_600;
@@ -28,9 +30,11 @@ export function decide(status: number, body: unknown, retryAfter = 0, rateLimitC
   const b = isObj(body) ? body : {};
   const code = str(b['error'] ?? b['message'] ?? '') || (status ? `http_${status}` : 'network');
   if (status === 0) return { action: 'retry', wait: 0, code };
-  if (from.html || (from.client && status >= 300 && status < 400)) return { action: 'retry', wait: 0, code: 'portal', network: true };
+  const redirect = status >= 300 && status < 400;
+  // A backend is pointed at a wrong address whatever the redirect's body says; a client is more likely behind a portal.
+  if (redirect && !from.client) return { action: 'shutdown', wait: 0, code: 'redirect' };
+  if (from.html || redirect) return { action: 'retry', wait: 0, code: 'portal', network: true };
   if (status < 300) return { action: 'drop', wait: 0, code: 'ok' };
-  if (status < 400) return { action: 'shutdown', wait: 0, code: 'redirect' };
   if (status === 400) return { action: /gzip/i.test(code) ? 'degrade' : 'drop', wait: 0, code };
   // Only ingest's own envelope stops sending: a proxy's 403 is not about the key.
   if (status === 401 || status === 403) return b['error'] || b['message'] ? { action: 'shutdown', wait: 0, code } : { action: 'retry', wait: 0, code, network: true };
@@ -46,7 +50,8 @@ export function decide(status: number, body: unknown, retryAfter = 0, rateLimitC
     return d;
   }
   if (status < 500 && status !== 408) return { action: 'drop', wait: 0, code };
-  return { action: 'retry', wait: Math.min(status === 503 ? retryAfter || 10 : retryAfter, MAX_HOLD), code };
+  // A proxy that gave up on the upload fails the same way a second later: ingest's own 503 asks for 10 s.
+  return { action: 'retry', wait: Math.min(retryAfter || (status === 408 || status === 503 ? 10 : 0), MAX_HOLD), code, local: !retryAfter };
 }
 
 /** A hold covers the endpoint's own categories, narrowed (never widened) by the server's list. */

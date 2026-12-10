@@ -66,7 +66,7 @@ instrumentCronJob(CronJob, { digest: 'weekly-digest' }); // cron: CronJob.from({
 instrumentNodeSchedule(schedule, { backup: 'backup' }); // node-schedule: schedule.scheduleJob('backup', rule, fn)
 ```
 
-A third argument, `{ all: true }`, checks in every named job under the handle made from its name (lower case, other characters as `-`). A job that runs more often than once a minute gets no heartbeat. A Vercel cron route is a handler like any other: `export const GET = () => withHeartbeat('nightly-sync', job, { monitor: { schedule: '0 3 * * *' } })`.
+`heartbeats: 'all'` (`TASALIO_HEARTBEATS=all`) checks in every named job as well, under the handle made from its name (lower case, other characters as `-`); in a development or test environment it sends nothing, as `heartbeats` does. A job that runs more often than once a minute gets no heartbeat. A Vercel cron route is a handler like any other: `export const GET = () => withHeartbeat('nightly-sync', job, { monitor: { schedule: '0 3 * * *' } })`.
 
 ## Logs from pino and winston
 
@@ -113,7 +113,7 @@ Every option also reads from the environment where shown. Unknown options and wr
 | `serverName` | | `host.name` on logs and spans; not sent unless set |
 | `logLevel` | `TASALIO_LOG_LEVEL`, `info` | The lowest level sent as a log; `off` sends none |
 | `maxLogsPerSecond` | `TASALIO_MAX_LOGS_PER_SECOND`, `1000` | In bursts of ten times as many; logs over it are counted and reported, not queued. `0` turns it off |
-| `heartbeats` | `TASALIO_HEARTBEATS`, `true`; `false` in a development or test environment | Whether check-ins are sent |
+| `heartbeats` | `TASALIO_HEARTBEATS`, `true`; `false` in a development or test environment | Whether check-ins are sent; `'all'` also checks in every named scheduled job |
 | `handleSignals` | `TASALIO_HANDLE_SIGNALS`, `true` | Flush on `SIGTERM`, `SIGINT` and exit; `false` leaves them to you |
 | `maxErrorsPerMinute` | `100` | Occurrences of one error shape sent a minute; the rest are counted |
 | `beforeSend`, `beforeTrack`, `beforeSendLog`, `beforeSendSpan`, `beforeBreadcrumb` | | Return the record, a changed one, or `null` to drop it |

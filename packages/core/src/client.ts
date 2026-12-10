@@ -111,7 +111,6 @@ export abstract class Core {
       context,
       online: () => this.online(),
       changed: (gone) => this.queueChanged(gone),
-      sentAt: client,
       client,
       maxBatchSize: this.o.maxBatchSize,
       maxQueueBytes: this.o.maxQueueBytes || (client ? 1 << 20 : 1 << 24),

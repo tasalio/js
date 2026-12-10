@@ -10,6 +10,12 @@ const rn = vi.hoisted(() => {
       return this.size;
     } },
     Platform: { OS: 'ios', Version: '18.0' as string | number, constants: {} as Record<string, unknown>, isPad: false },
+    Linking: { initial: null as string | null, open: undefined as ((e: { url: string }) => void) | undefined, getInitialURL() {
+      return Promise.resolve(this.initial);
+    }, addEventListener(_: string, fn: (e: { url: string }) => void) {
+      this.open = fn;
+      return { remove: () => undefined };
+    } },
   });
   return Object.assign(fresh(), { reset: (r: object) => Object.assign(r, fresh()) });
 });
@@ -307,6 +313,31 @@ it('a launch in the background sends its first $app_open as not from the backgro
   rn.AppState.change!('active');
   await sdk.flush();
   expect(ingest.wire.filter((w) => w.value['name'] === '$app_open').map((w) => (w.value['payload'] as Record<string, unknown>)['$from_background'])).toEqual([false, true]);
+});
+
+it('a device stored before versions were kept is no new install; an opt-out forgets the version', async () => {
+  disk.set('tsl_did', '0f6c2a4e-1b3d-4c5e-8f7a-9b0c1d2e3f4a');
+  const ingest = new Ingest();
+  const c = sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport }, storage, { $app_version: '2.0.0', $app_build: '41' }, [sdk.launches()]);
+  await c.ready;
+  await sdk.flush();
+  expect(ingest.wire.map((w) => w.value['name'])).toEqual([]);
+  expect(disk.get('tsl_app')).toBe('["2.0.0","41"]');
+  sdk.optOut();
+  expect(disk.has('tsl_app')).toBe(false);
+});
+
+it('the link the app was opened by and each one after are $deep_link', async () => {
+  rn.Linking.initial = 'myapp://orders/9f8e7d6c5b4a39281706?utm_source=push';
+  const ingest = new Ingest();
+  const c = init({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport, storage });
+  await c.ready;
+  rn.Linking.open!({ url: 'https://app.test/invite/7f3a9c2e1b7d4f6088aa?code=x' });
+  await sdk.flush();
+  expect(ingest.wire.filter((w) => w.value['name'] === '$deep_link').map((w) => [(w.value['payload'] as Record<string, unknown>)['$url'], (w.value['context'] as Record<string, unknown>)['utm_source']])).toEqual([
+    ['myapp://orders/*', 'push'],
+    ['https://app.test/invite/*', undefined],
+  ]);
 });
 
 it('sends at most 50 records in a request', async () => {

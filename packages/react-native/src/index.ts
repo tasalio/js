@@ -2,8 +2,8 @@ import { track as coreTrack } from '@tasalio/core/client';
 import { withComponents } from '@tasalio/core/errors';
 import type { Integration } from '@tasalio/core/options';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
-import { AppState, Dimensions, Platform } from 'react-native';
-import { breadcrumbs, captureException, errors, getClient, network, start, type ExceptionsManager, type MobileClient, type MobileOptions, type Storage } from './client';
+import { AppState, Dimensions, Linking, Platform } from 'react-native';
+import { breadcrumbs, captureException, deepLink, errors, getClient, launches, network, start, type ExceptionsManager, type MobileClient, type MobileOptions, type Storage } from './client';
 
 declare const __DEV__: boolean | undefined;
 
@@ -62,7 +62,10 @@ async function asyncStorage(): Promise<Storage | undefined> {
   }
 }
 
-/** `$app_open` at start and on return from the background, `$app_background` on leaving; a background flushes and saves the queue. */
+/**
+ * `$app_open` at start and on return from the background, `$app_background` on leaving; a background flushes and saves
+ * the queue. `$deep_link` for the link the app was opened by and each one after.
+ */
 export const lifecycle = (): Integration => ({
   name: 'lifecycle',
   setup: ((c: MobileClient) => {
@@ -84,6 +87,8 @@ export const lifecycle = (): Integration => ({
       }
     };
     const turned = Dimensions.addEventListener?.('change', refresh);
+    void Linking.getInitialURL().then((url) => url && deepLink(url), () => undefined);
+    const linked = Linking.addEventListener('url', ({ url }) => deepLink(url));
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'active' && away) {
         away = false;
@@ -97,13 +102,13 @@ export const lifecycle = (): Integration => ({
         void c.flush();
       }
     });
-    return () => (sub.remove(), turned?.remove());
+    return () => (sub.remove(), turned?.remove(), linked.remove());
   }) as Integration['setup'],
 });
 
 /**
  * Starts Tasalio in the app. Never throws; with no key it does nothing and says so once.
- * Reads `EXPO_PUBLIC_TASALIO_KEY` when no key is given. Defaults: errors, lifecycle, network and breadcrumbs.
+ * Reads `EXPO_PUBLIC_TASALIO_KEY` when no key is given. Defaults: errors, launches, lifecycle, network and breadcrumbs.
  */
 export function init(options: MobileOptions = {}): MobileClient {
   const { storage, ...o } = { key: process.env.EXPO_PUBLIC_TASALIO_KEY, ...options };
@@ -121,7 +126,7 @@ export function init(options: MobileOptions = {}): MobileClient {
     { ...($release && !o.release ? { release: $release } : {}), ...(dev && !o.environment ? { environment: 'development' } : {}), ...o, ...(rendering ? { enabled: false } : {}) },
     storage ?? asyncStorage(),
     context,
-    [errors(exceptionsManager()), lifecycle(), network(), breadcrumbs()],
+    [errors(exceptionsManager()), launches(), lifecycle(), network(), breadcrumbs()],
     () =>
       AppState.currentState === 'active'
         ? undefined
