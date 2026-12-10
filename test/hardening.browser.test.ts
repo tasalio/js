@@ -332,7 +332,7 @@ it('replay never records hidden or file input values, nor what a mask covers', a
     return ingest.transport(url, init);
   };
   start({ transport, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
-  await tick(50);
+  await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
   (document.querySelector('input[type=password]') as HTMLInputElement).value = 'SECRET4';
   document.querySelector('input[type=password]')!.dispatchEvent(new Event('input', { bubbles: true }));
   await tick(50);
@@ -363,7 +363,7 @@ it('replay masks the words in attributes where it masks text, and links keep onl
     return ingest.transport(url, init);
   };
   start({ transport, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0, maskAllText: true })] });
-  await tick(50);
+  await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
   touch();
   document.querySelector('nav')!.setAttribute('aria-label', 'SECRET10');
   document.body.insertAdjacentHTML('beforeend', '<p title="SECRET11"><a href="https://other.test/SECRET12">y</a></p>');
@@ -389,9 +389,8 @@ it('replay masks the words in attributes where it masks text, and links keep onl
 it('replay does not start when a selector is not valid CSS, and says so', async () => {
   const warned: string[] = [];
   start({ logger: { warn: (m: string) => warned.push(m) }, integrations: [replay({ sampleRate: 1, blockSelector: '#ok, ][' })] });
-  await tick(50);
+  await vi.waitFor(() => expect(warned.join()).toMatch(/selector "#ok, \]\[" is not valid/));
   expect(sdk.getReplayId()).toBeUndefined();
-  expect(warned.join()).toMatch(/selector "#ok, \]\[" is not valid/);
 });
 
 it('a failing ingest never reaches the page: down, slow, 500, 429, 413, reset, garbage', async () => {
@@ -432,7 +431,7 @@ it('replay records a resumed session once it is sampled, as on moving from an un
   document.body.innerHTML = '<p>page</p>';
   const replays = (ingest: Ingest) => ingest.requests.filter((r) => r.path === '/v1/replay');
   const first = start({ integrations: [replay({ sampleRate: 0, onErrorSampleRate: 1, minimumDurationMs: 0 })] });
-  await tick(50);
+  await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
   await sdk.flush();
   expect(replays(first.ingest)).toHaveLength(0);
   dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
@@ -441,7 +440,7 @@ it('replay records a resumed session once it is sampled, as on moving from an un
   expect(JSON.parse(sessionStorage.getItem('tsl_replay')!).m).toBe('buffer');
 
   const second = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
-  await tick(50);
+  await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
   await sdk.flush();
   expect(replays(second.ingest).length).toBeGreaterThan(0);
   document.body.innerHTML = '';
@@ -595,11 +594,11 @@ it('replay holds segments while offline and sends them once back online', async 
 it('a second recorder on the page warns and records nothing; it may start once the first has stopped', async () => {
   const replays = (ingest: Ingest) => ingest.requests.filter((r) => r.path === '/v1/replay');
   const first = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
-  await tick(50);
+  await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const other = new Ingest();
   const second = new sdk.BrowserClient({ key: 'tsl_pk_other', host: 'https://ingest.test', transport: other.transport, filterBots: false, defaultIntegrations: false, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
-  await tick(50);
+  await vi.waitFor(() => expect(warn.mock.calls.flat().join(' ')).toContain('another session recorder'));
   touch();
   await Promise.all([first.c.flush(), second.flush()]);
   expect(warn.mock.calls.flat().join(' ')).toContain('another session recorder');
@@ -608,7 +607,7 @@ it('a second recorder on the page warns and records nothing; it may start once t
   await second.close(0);
   await first.c.close(0);
   const third = new sdk.BrowserClient({ key: 'tsl_pk_other', host: 'https://ingest.test', transport: other.transport, filterBots: false, defaultIntegrations: false, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
-  await tick(50);
+  await vi.waitFor(() => expect(third.replayId).toBeTruthy());
   touch();
   await third.flush();
   await third.close(0);
@@ -619,7 +618,7 @@ it('a second recorder on the page warns and records nothing; it may start once t
 it('someone who touched the first page of a recording is still there on the next: segment 0 goes without a second touch', async () => {
   const replays = (ingest: Ingest) => ingest.requests.filter((r) => r.path === '/v1/replay');
   const first = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 400 })] });
-  await tick(50);
+  await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
   touch();
   await tick(30);
   dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
@@ -628,9 +627,11 @@ it('someone who touched the first page of a recording is still there on the next
   expect(replays(first.ingest)).toHaveLength(0);
 
   const second = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 400 })] });
-  await tick(500);
-  await sdk.flush();
-  expect(replays(second.ingest).length).toBeGreaterThan(0);
+  await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
+  await vi.waitFor(async () => {
+    await sdk.flush();
+    expect(replays(second.ingest).length).toBeGreaterThan(0);
+  });
   document.body.innerHTML = '';
 });
 
