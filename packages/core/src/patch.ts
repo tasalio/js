@@ -91,7 +91,11 @@ function patch(): void {
           extra = run({ method: (init?.method ?? (input as Request).method ?? 'GET').toUpperCase(), url });
           if (Object.keys(extra.headers).length) {
             const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-            for (const [k, v] of Object.entries(extra.headers)) headers.set(k, k === 'baggage' && headers.get(k) ? `${headers.get(k)},${v}` : v);
+            const own = headers.has('traceparent');
+            for (const [k, v] of Object.entries(extra.headers)) {
+              if (own && k !== 'baggage') continue;
+              headers.set(k, k === 'baggage' && headers.get(k) ? `${headers.get(k)},${v}` : v);
+            }
             next = { ...init, headers };
           }
         } catch {
@@ -116,23 +120,37 @@ function patch(): void {
   if (!proto || typeof proto.open !== 'function' || typeof proto.send !== 'function') return;
   const open = proto.open;
   const send = proto.send;
+  const setHeader = proto.setRequestHeader;
   const info = new WeakMap<XMLHttpRequest, Outgoing>();
+  // Requests whose app set its own traceparent: a second one would merge into an invalid header.
+  const traced = new WeakSet<XMLHttpRequest>();
   try {
     proto.open = function (this: XMLHttpRequest, method: string, url: string | URL) {
       try {
         info.set(this, { method: String(method).toUpperCase(), url: String(url) });
+        traced.delete(this);
       } catch {
         // unreadable arguments are the platform's to refuse
       }
       // eslint-disable-next-line prefer-rest-params
       return open.apply(this, arguments as never);
     } as typeof proto.open;
+    if (typeof setHeader === 'function')
+      proto.setRequestHeader = function (this: XMLHttpRequest, name: string) {
+        try {
+          if (String(name).toLowerCase() === 'traceparent') traced.add(this);
+        } catch {
+          // an unreadable name is the platform's to refuse
+        }
+        // eslint-disable-next-line prefer-rest-params
+        return setHeader.apply(this, arguments as never);
+      };
     proto.send = function (this: XMLHttpRequest) {
       const req = info.get(this);
       if (req) {
         try {
           const { headers, done } = run(req);
-          for (const [k, v] of Object.entries(headers)) this.setRequestHeader(k, v);
+          for (const [k, v] of Object.entries(headers)) if (!traced.has(this) || k === 'baggage') setHeader.call(this, k, v);
           const started = Date.now();
           if (done.length) this.addEventListener('loadend', () => finish(done, this.status, started));
         } catch {

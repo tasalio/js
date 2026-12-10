@@ -239,3 +239,40 @@ it('the client rate limit refills on a monotonic clock, so a wall clock moved ba
     await c.close(0);
   }
 });
+
+it("an app's own traceparent stays as it set it, on fetch and on XMLHttpRequest", async () => {
+  const g = globalThis as Record<string, unknown>;
+  const saved = { window: g['window'], fetch: g['fetch'], XMLHttpRequest: g['XMLHttpRequest'] };
+  const fetched: Headers[] = [];
+  const set: string[][] = [];
+  class XHR {
+    open() {}
+    setRequestHeader(k: string, v: string) {
+      set.push([k.toLowerCase(), v]);
+    }
+    addEventListener() {}
+    send() {}
+  }
+  Object.assign(g, { window: g, XMLHttpRequest: XHR, fetch: async (_: unknown, init?: RequestInit) => (fetched.push(new Headers(init?.headers)), new Response('')) });
+  try {
+    vi.resetModules();
+    const { onRequest } = await import('../packages/core/src/patch');
+    const off = onRequest(() => ({ headers: { traceparent: 'ours', tracestate: 'ot=th:8', baggage: 'tasalio.device_id=d' } }));
+    await fetch('https://api.test/a', { headers: { traceparent: 'app', baggage: 'k=v' } });
+    await fetch('https://api.test/b');
+    const x = new XHR();
+    x.open();
+    x.setRequestHeader('traceparent', 'app');
+    x.send();
+    off();
+    expect(fetched.map((h) => [h.get('traceparent'), h.get('tracestate'), h.get('baggage')])).toEqual([
+      ['app', null, 'k=v,tasalio.device_id=d'],
+      ['ours', 'ot=th:8', 'tasalio.device_id=d'],
+    ]);
+    expect(set.filter(([k]) => k !== 'baggage')).toEqual([['traceparent', 'app']]);
+  } finally {
+    Object.assign(g, saved);
+    if (saved.window === undefined) delete g['window'];
+    if (saved.XMLHttpRequest === undefined) delete g['XMLHttpRequest'];
+  }
+});
