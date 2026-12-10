@@ -27,6 +27,7 @@ import stacks from '../spec/fixtures/stacks.json';
 import traits from '../spec/fixtures/traits.json';
 
 type Case = Record<string, unknown>;
+type Props = Record<string, unknown>;
 
 describe('responses.json', () => {
   for (const c of responses.cases as Case[]) {
@@ -131,6 +132,37 @@ it('in_app takes only app schemes: masked, in-app-browser and extension frames a
   });
 });
 
+describe('value patterns in a backtracking engine', () => {
+  /** The contract's patterns exactly as written, with no shortcut. */
+  const asWritten = (text: string): string => {
+    for (const p of patterns.patterns as Case[]) {
+      if (p['check']) continue;
+      text = text.replace(new RegExp(String(p['pattern']), `g${String(p['flags'] ?? '')}`), String(p['replace']));
+    }
+    return text;
+  };
+  const unchecked = (text: string): string => {
+    const kept = (patterns.patterns as Case[]).filter((p) => p['check']).map((p) => new RegExp(String(p['pattern']), String(p['flags'] ?? '')));
+    return kept.some((re) => re.test(text)) ? '' : text;
+  };
+
+  it('replaces what the patterns as written replace, whatever run comes before a scheme or a key name', () => {
+    const parts = ['://', 'user:pw123456@', 'https', 'a1+.-', '999', ' ', 'my_token', '_secret = ', 'password: "', 'hunter2hunter2', 'x.y-z_', '?api_key=', '&', ';', '=', ':', '@', '/path', '"', '\n', 'tokentoken', 'ab'];
+    let seed = 7;
+    const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+    for (let i = 0; i < 3000; i++) {
+      const text = Array.from({ length: 2 + (next() % 9) }, () => parts[next() % parts.length]).join('');
+      if (unchecked(text)) expect(redactText(text), JSON.stringify(text)).toBe(asWritten(text));
+    }
+  });
+
+  it('a long run with nothing to find costs its length, not its square', () => {
+    const started = performance.now();
+    for (const run of ['x'.repeat(33_000), `token ${'deadbeef'.repeat(4000)}`, `see https://a.test/x by dana@example.com ${'Zm9v'.repeat(8000)}`]) expect(redactText(run)).toBe(run);
+    expect(performance.now() - started).toBeLessThan(100);
+  });
+});
+
 describe('the error valve (spec section 7.4)', () => {
   class Valved extends Core {
     scope = () => scope;
@@ -224,6 +256,27 @@ describe('dispatcher', () => {
     for (let i = 0; i < 100; i++) d.push('log', event(200));
     expect(d.routes.map((r) => r.q.length)).toEqual([1, 2, 10]);
     expect(d.routes[2]!.q.reduce((n, e) => n + e.n, 0)).toBeLessThanOrEqual(10_000);
+  });
+
+  it('a client reports what it cost with its first batch, then once a minute, and again when the report was not accepted', async () => {
+    const bodies: Props[] = [];
+    let status = 0;
+    const d = make(async (_path, body) => (bodies.push(JSON.parse(body)), reply(status)), { client: true });
+    d.initMs = 3.2;
+    d.push('event', event());
+    d.push('event', event());
+    await d.flush();
+    status = 202;
+    await d.flush(true);
+    d.push('event', event());
+    await d.flush();
+    expect(bodies.map((b) => (b['client_report'] as Props | undefined)?.['overhead'])).toEqual([
+      { init_ms: 3.2, queue_high_water: 2, requests: 0, bytes_raw: 0 },
+      { init_ms: 3.2, queue_high_water: 2, requests: 1, bytes_raw: expect.any(Number) },
+      // The batch was halved after the failure, so the two records left in two requests.
+      undefined,
+      undefined,
+    ]);
   });
 
   it('coming online lifts its own backoff, not a 429 hold', async () => {

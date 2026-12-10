@@ -2,11 +2,12 @@ import { track } from '@tasalio/core/client';
 import { capture, installNoise } from '@tasalio/core/errors';
 import { reducePath, reduceUrl } from '@tasalio/core/normalize';
 import type { Integration } from '@tasalio/core/options';
+import { luhn } from '@tasalio/core/redact';
 import { addBreadcrumb, newTrace } from '@tasalio/core/scope';
 import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { consoleCrumbs } from '@tasalio/core/scope';
 import { onNavigate, onRequest, unzoned } from '@tasalio/core/patch';
-import { cut, hex, isObj, now, timer, uuid, type Props } from '@tasalio/core/util';
+import { attempt, cut, hex, isObj, now, timer, uuid, type Props } from '@tasalio/core/util';
 import { here, type BrowserClient } from './client';
 
 const integration = (name: string, setup: (c: BrowserClient) => void | (() => void)): Integration => ({ name, setup: setup as Integration['setup'] });
@@ -21,8 +22,41 @@ export function selector(el: Element | null): string {
 }
 
 const visible = () => document.visibilityState !== 'hidden';
-const masked = (el: Element) => !!el.closest('.tsl-mask,.tsl-block,input,textarea,select,[contenteditable]');
-const text = (el: Element) => (masked(el) ? '' : cut(((el as HTMLElement).innerText ?? '').trim().replace(/\s+/g, ' '), 100));
+
+/**
+ * Runs `fn` after the next paint, so an input handler costs the interaction nothing (spec section 27), or at once
+ * when the page is hidden and paints no more. The returned function runs it now, if it has not run.
+ */
+function afterPaint(fn: () => void): () => void {
+  let run: (() => void) | undefined = fn;
+  const go = () => {
+    run?.();
+    run = undefined;
+  };
+  if (visible() && typeof requestAnimationFrame === 'function') requestAnimationFrame(() => timer(go, 0));
+  else timer(go, 0);
+  return go;
+}
+
+/** What replay masks, a click's text leaves out too: `tsl-mask`, form fields, and `mask_all_text` and `mask_selectors` from the project. */
+function masked(c: BrowserClient, el: Element): boolean {
+  if (el.closest('.tsl-mask,.tsl-block,input,textarea,select,[contenteditable]')) return true;
+  const r = isObj(c.remote['replay']) ? c.remote['replay'] : {};
+  if (r['mask_all_text'] === true) return !el.closest('.tsl-unmask');
+  const list = Array.isArray(r['mask_selectors']) ? r['mask_selectors'].join(',') : '';
+  // A selector the browser cannot read hides the text.
+  return list !== '' && attempt(() => !!el.closest(list), true);
+}
+function text(c: BrowserClient, el: Element): string {
+  if (masked(c, el)) return '';
+  const s = cut(((el as HTMLElement).innerText ?? '').trim().replace(/\s+/g, ' '), 100);
+  return /^[\d\s-]+$/.test(s) && luhn(s) ? '' : s;
+}
+/** Steppers, pagers and number fields are made to be pressed again and again. */
+const repeats = (el: Element): boolean => {
+  const label = `${el.getAttribute('aria-label') ?? ''} ${(el.textContent ?? '').trim().slice(0, 20)}`;
+  return el.matches('input[type=number],input[type=range],[role=spinbutton],[role=slider],[rel=next],[rel=prev]') || /^ [+\-−‹›<>«»▲▼]$|next|prev|increase|decrease|increment|decrement/i.test(label);
+};
 
 /** `$pageview` per page and route change, `$engagement` on hide and leave (api.md section 5.6). */
 export const pageviews = (): Integration =>
@@ -37,6 +71,7 @@ export const pageviews = (): Integration =>
     };
     const report = () => {
       tick();
+      measure?.();
       if (c.pv && engaged > 0) track(c, '$engagement', { $pageview_id: c.pv, $engaged_ms: Math.round(engaged), $scroll_depth: depth }, undefined, true);
       engaged = 0;
     };
@@ -46,6 +81,8 @@ export const pageviews = (): Integration =>
       if (path) c.moved();
       path = here();
       c.pv = uuid();
+      if (type !== 'route') c.first = undefined;
+      c.first ??= c.context();
       depth = 0;
       c.page.trace = sample(newTrace(), c.o.tracesSampleRate);
       const props: Props = { $pageview_id: c.pv, $navigation_type: type };
@@ -75,9 +112,14 @@ export const pageviews = (): Integration =>
       since = now();
     };
     document.addEventListener('visibilitychange', onVisible);
+    // A scroll event only asks for one reading after the next paint: layout is never read in the handler.
+    let measure: (() => void) | undefined;
     const onScroll = () => {
-      const h = document.documentElement.scrollHeight;
-      if (h) depth = Math.max(depth, Math.min(100, Math.round(((scrollY + innerHeight) / h) * 100)));
+      measure ??= afterPaint(() => {
+        measure = undefined;
+        const h = document.documentElement.scrollHeight;
+        if (h) depth = Math.max(depth, Math.min(100, Math.round(((scrollY + innerHeight) / h) * 100)));
+      });
     };
     addEventListener('scroll', onScroll, { passive: true });
     const onShow = (e: PageTransitionEvent) => e.persisted && view('back_forward_cache');
@@ -170,23 +212,32 @@ export const clicks = (): Integration =>
     let recent: Array<[number, number, number, Element]> = [];
     let lastActivity = 0;
     const activity = () => void (lastActivity = now());
-    // The page is watched for changes only in the second after a click that could be dead.
     const MO = unzoned<typeof MutationObserver | undefined>('MutationObserver');
-    let observer: MutationObserver | undefined;
-    let watching = 0;
-    const watch = (t: number, report: () => void) => {
-      if (!observer) (observer = new MO!(activity)).observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
-      watching++;
+    const CHANGES = { childList: true, subtree: true, attributes: true, characterData: true };
+    const watchers = new Set<MutationObserver>();
+    /** The page, and the open shadow roots around `el`, are watched for 2.5 seconds or until the first change. */
+    const watch = (el: Element, t: number, report: () => void) => {
+      const o = new MO!(() => (activity(), o.disconnect(), watchers.delete(o)));
+      watchers.add(o);
+      o.observe(document.documentElement, CHANGES);
+      for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) o.observe(root, CHANGES);
       timer(() => {
-        if (!--watching) observer = void observer?.disconnect();
-        if (lastActivity < t) report();
-      }, 1000);
+        o.disconnect();
+        if (watchers.delete(o) && lastActivity < t) report();
+      }, 2500);
+    };
+    const pending = new Set<() => void>();
+    const later = (fn: () => void) => {
+      const run = afterPaint(() => (pending.delete(run), fn()));
+      pending.add(run);
     };
     addEventListener('scroll', activity, { capture: true, passive: true });
-    document.addEventListener('selectionchange', activity);
-    const offs = [onNavigate(activity), onRequest(() => void activity())];
+    const quiet: [EventTarget, string][] = [[document, 'selectionchange'], [document, 'visibilitychange'], [globalThis, 'blur'], [globalThis, 'pagehide']];
+    for (const [on, type] of quiet) on.addEventListener(type, activity);
+    const offs = [onNavigate(activity), onRequest(() => void activity()), c.on('hide', () => pending.forEach((run) => run()))];
     const onClick = (e: MouseEvent) => {
-      const target = e.target instanceof Element ? e.target : null;
+      const first = e.composedPath?.()[0] ?? e.target;
+      const target = first instanceof Element ? first : null;
       if (!target) return;
       const tagged = target.closest('[data-tasalio-event]');
       if (tagged) {
@@ -202,25 +253,34 @@ export const clicks = (): Integration =>
         if (web['file_downloads'] && (link.hasAttribute('download') || /\.(pdf|zip|gz|dmg|exe|msi|pkg|csv|xlsx?|docx?|pptx?|mp[34]|mov|apk|rar|7z|txt|json)$/i.test(url.pathname))) track(c, '$download', { $url }, undefined, true);
         else if (web['outbound_links'] && url.host !== location.host) track(c, '$outbound_click', { $url }, undefined, true);
       }
+      if (target.closest('.tsl-no-capture,.tsl-block')) return;
       const el = target.closest('a,button,input,select,textarea,label,[role=button],[onclick]') ?? target;
-      const $selector = selector(el);
       const t = now();
-      recent = recent.filter(([at, x, y, other]) => t - at < 1000 && other === el && Math.abs(x - e.clientX) < 30 && Math.abs(y - e.clientY) < 30);
-      recent.push([t, e.clientX, e.clientY, el]);
-      if (recent.length === 3) track(c, '$rageclick', { $selector, $text: text(el) }, undefined, true);
-      if (c.o['autocapture'] && el !== target.ownerDocument.body) track(c, '$autocapture', { $selector, $event_type: 'click', $tag: el.tagName.toLowerCase() }, undefined, true);
-      // Keyboard and scripted clicks (detail 0), new tabs and downloads change nothing on this page by design.
-      const away = link && (link.target === '_blank' || link.hasAttribute('download'));
-      if (typeof MO === 'function' && e.detail !== 0 && !away && el.matches('a,button,[role=button],input[type=submit],input[type=button]')) {
-        watch(t, () => track(c, '$deadclick', { $selector, $text: text(el) }, undefined, true));
+      // A held Enter key or a scripted click (detail 0) is nobody's frustration, nor is a triple click that selects text.
+      const real = e.detail !== 0;
+      recent = real ? recent.filter(([at, x, y, other]) => t - at < 1000 && other === el && Math.abs(x - e.clientX) < 30 && Math.abs(y - e.clientY) < 30) : [];
+      if (real) recent.push([t, e.clientX, e.clientY, el]);
+      const rage = recent.length === 3;
+      const auto = c.o['autocapture'] && el !== target.ownerDocument.body;
+      // The selector and the text are read after the paint this click is waiting for.
+      if (rage || auto)
+        later(() => {
+          if (rage && !repeats(el) && !String(getSelection() ?? '')) track(c, '$rageclick', { $selector: selector(el), $text: text(c, el) }, { timestamp: t }, true);
+          if (auto) track(c, '$autocapture', { $selector: selector(el), $event_type: 'click', $tag: el.tagName.toLowerCase() }, { timestamp: t }, true);
+        });
+      // By design nothing changes on this page for a keyboard or modifier click, a link that leaves the document or a native form submit.
+      const leaves = link && (link.origin !== location.origin || (link.target !== '' && link.target !== '_self') || link.hasAttribute('download') || !/^https?:/.test(link.href));
+      const submits = !!(el as HTMLButtonElement).form && /^(submit|image)$/.test((el as HTMLButtonElement).type);
+      if (typeof MO === 'function' && real && !leaves && !submits && !(e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) && el.matches('a,button,[role=button],input[type=submit],input[type=button]')) {
+        watch(el, t, () => track(c, '$deadclick', { $selector: selector(el), $text: text(c, el) }, { timestamp: t }, true));
       }
     };
     document.addEventListener('click', onClick, true);
     return () => {
-      observer?.disconnect();
+      watchers.forEach((o) => o.disconnect());
       offs.forEach((f) => f());
       removeEventListener('scroll', activity, { capture: true });
-      document.removeEventListener('selectionchange', activity);
+      for (const [on, type] of quiet) on.removeEventListener(type, activity);
       document.removeEventListener('click', onClick, true);
     };
   });

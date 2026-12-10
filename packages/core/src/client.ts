@@ -69,6 +69,7 @@ export abstract class Core {
   private listeners = new Map<string, Listener[]>();
   private teardowns = new Map<string, (() => void) | void>();
   private tokens = new Map<Category, [left: number, at: number]>();
+  private born = mono();
 
   constructor(
     input: unknown,
@@ -121,6 +122,7 @@ export abstract class Core {
   protected start(defaults: Integration[]): void {
     if (!this.d) return;
     for (const i of [...(this.o.defaultIntegrations ? defaults : []), ...this.o.integrations]) this.use(i);
+    this.d.initMs = Math.round((mono() - this.born) * 10) / 10;
   }
 
   abstract scope(): Scope;

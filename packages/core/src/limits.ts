@@ -52,11 +52,12 @@ export const SENSITIVE = ['password', 'passwd', 'pwd', 'passphrase', 'secret', '
 export const SLACK = 1024;
 export const REDACT_MIN_BYTES = 8;
 export type RedactCheck = 'credential' | 'luhn' | 'iban_mod97';
-export const REDACT: readonly (readonly [pattern: RegExp, replace: string, check?: RedactCheck])[] = [
+/** `lead` names the run a pattern begins with and keeps: a URL's scheme, or the start of a key's name. */
+export const REDACT: readonly (readonly [pattern: RegExp, replace: string, check?: RedactCheck, lead?: 'scheme' | 'name'])[] = [
   [/-----BEGIN[A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----|[\s\S]*$)/g, '[Filtered]'],
-  [/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/g, '$1[Filtered]@'],
+  [/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/g, '$1[Filtered]@', undefined, 'scheme'],
   [/([?&#;][^=&#\s]*(?:token|passw|pwd|secret|api[_-]?key|access[_-]?key|signature|credential|auth)[^=&#\s]*=|[?&#;](?:sig|key|code)=)[^&#\s"'<>]+/gi, '$1[Filtered]'],
-  [/([A-Za-z0-9_.-]*(?:password|passwd|passphrase|secret|api[_-]?key|token|private[_-]?key|credential)[A-Za-z0-9_.-]*["']?[ \t]*[:=][ \t]*["']?)([^\s"',;&{}\[][^\s"',;&{}]{3,})/gi, '$1[Filtered]'],
+  [/([A-Za-z0-9_.-]*(?:password|passwd|passphrase|secret|api[_-]?key|token|private[_-]?key|credential)[A-Za-z0-9_.-]*["']?[ \t]*[:=][ \t]*["']?)([^\s"',;&{}\[][^\s"',;&{}]{3,})/gi, '$1[Filtered]', undefined, 'name'],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{2,}(?:\.[A-Za-z0-9_-]*)?/g, '[Filtered]'],
   [/\b(?:[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|[a-z]{3}_sk_[A-Za-z0-9]{10,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,}|xox[abeoprs]-[A-Za-z0-9-]{10,}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|npm_[A-Za-z0-9]{36}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})/g, '[Filtered]'],
   [/\b(Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{12,})/gi, '$1 [Filtered]', 'credential'],

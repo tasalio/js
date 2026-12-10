@@ -7,15 +7,16 @@ export const FILTERED = '[Filtered]';
 export const OWN_IDS = ['user.id', 'session.id', 'device.id'];
 
 const LUHN = [0, 2, 4, 6, 8, 1, 3, 5, 7, 9];
+/** Whether the digits of `text`, 13 to 19 of them, pass the check a card number does. */
+export function luhn(text: string): boolean {
+  const digits = text.replace(/\D/g, '');
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) sum += i % 2 ? LUHN[Number(digits[digits.length - 1 - i])]! : Number(digits[digits.length - 1 - i]);
+  return digits.length >= 13 && digits.length <= 19 && sum % 10 === 0;
+}
 const CHECKS: Record<RedactCheck, (m: string, groups: string[], at: number, text: string) => boolean> = {
   credential: (_m, groups) => /[0-9._~+/=-]/.test(groups[1] ?? ''),
-  luhn: (m, _groups, at, text) => {
-    if (/\d\.$/.test(text.slice(0, at)) || /^\.\d/.test(text.slice(at + m.length))) return false;
-    const digits = m.replace(/\D/g, '');
-    let sum = 0;
-    for (let i = 0; i < digits.length; i++) sum += i % 2 ? LUHN[Number(digits[digits.length - 1 - i])]! : Number(digits[digits.length - 1 - i]);
-    return digits.length >= 13 && digits.length <= 19 && sum % 10 === 0;
-  },
+  luhn: (m, _groups, at, text) => !/\d\.$/.test(text.slice(0, at)) && !/^\.\d/.test(text.slice(at + m.length)) && luhn(m),
   iban_mod97: (m) => {
     const s = m.replace(/ /g, '');
     if (s.length < 15 || s.length > 34) return false;
@@ -25,19 +26,45 @@ const CHECKS: Record<RedactCheck, (m: string, groups: string[], at: number, text
   },
 };
 
+const LEAD = { scheme: '[A-Za-z][A-Za-z0-9+.-]*', name: '[A-Za-z0-9_.-]*' };
+/**
+ * A pattern that begins with a run it keeps is run from what follows the run: a backtracking engine would otherwise
+ * scan the run again from each of its characters, quadratic in its length. What is replaced is the same.
+ */
+const RUN = /* @__PURE__ */ REDACT.map(([re, , , lead]) => (lead && re.source.startsWith(`(${LEAD[lead]}`) ? new RegExp(`(${re.source.slice(LEAD[lead].length + 1)}`, re.flags) : re));
+/** Whether a URL scheme ends at `at`: a letter, then letters, digits, `+`, `.` and `-`. */
+function scheme(text: string, at: number): boolean {
+  for (let i = at - 1; i >= 0 && /[A-Za-z0-9+.-]/.test(text[i]!); i--) if (/[A-Za-z]/.test(text[i]!)) return true;
+  return false;
+}
+
+const seen = new Map<string, string>();
+function patterns(text: string): string {
+  // A page URL, a plan's name, a route: most short strings come again, so their answer is kept.
+  const known = text.length < 256 ? seen.get(text) : undefined;
+  if (known !== undefined) return known;
+  let out = text;
+  REDACT.forEach(([, replace, check, lead], n) => {
+    out = out.replace(RUN[n]!, (m: string, ...rest: unknown[]) => {
+      const i = rest.findIndex((x) => typeof x === 'number');
+      const groups = rest.slice(0, i) as string[];
+      const at = rest[i] as number;
+      const whole = rest[i + 1] as string;
+      if ((check && !CHECKS[check](m, groups, at, whole)) || (lead === 'scheme' && RUN[n] !== REDACT[n]![0] && !scheme(whole, at))) return m;
+      return replace.replace('$1', groups[0] ?? '');
+    });
+  });
+  if (text.length < 256) {
+    if (seen.size >= 1000) seen.clear();
+    seen.set(text, out);
+  }
+  return out;
+}
+
 /** The value patterns of contracts/redact-patterns.json, after the caller's literals (spec section 19.3). */
 export function redactText(text: string, literals: readonly string[] = []): string {
   for (const v of literals) if (text.includes(v)) text = text.split(v).join(FILTERED);
-  if (text.length < REDACT_MIN_BYTES && bytes(text) < REDACT_MIN_BYTES) return text;
-  for (const [pattern, replace, check] of REDACT) {
-    text = text.replace(pattern, (m: string, ...rest: unknown[]) => {
-      const at = rest.findIndex((x) => typeof x === 'number');
-      const groups = rest.slice(0, at) as string[];
-      if (check && !CHECKS[check](m, groups, rest[at] as number, rest[at + 1] as string)) return m;
-      return replace.replace('$1', groups[0] ?? '');
-    });
-  }
-  return text;
+  return text.length < REDACT_MIN_BYTES && bytes(text) < REDACT_MIN_BYTES ? text : patterns(text);
 }
 
 export type KeyEntry = string | RegExp;

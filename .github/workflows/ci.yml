@@ -25,6 +25,36 @@ jobs:
       - run: pnpm size
       - run: pnpm attw
 
+  bench:
+    # Spec section 27: the head's bundle sizes, counters and timings against the base branch's, measured on the same machine.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+          path: base
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium && pnpm build
+      - run: pnpm install --frozen-lockfile && pnpm build
+        working-directory: base
+      - name: Base
+        run: |
+          node scripts/size.mjs --root base --json size.json || true
+          node scripts/bench-browser.mjs --root base --json browser.json
+          node --expose-gc scripts/bench-node.mjs --root base --json node.json
+      - name: Bundle sizes
+        run: node scripts/size.mjs --base size.json ${{ contains(github.event.pull_request.labels.*.name, 'bundle-growth') && '--allow-growth' || '' }}
+      - name: Browser
+        run: node scripts/bench-browser.mjs --base browser.json
+      - name: Node
+        run: node --expose-gc scripts/bench-node.mjs --base node.json
+
   node:
     # @tasalio/node on its oldest and newest supported Node, and on Windows.
     name: node ${{ matrix.node }} ${{ matrix.os }}

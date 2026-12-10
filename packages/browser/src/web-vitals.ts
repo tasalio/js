@@ -97,7 +97,10 @@ export const webVitals = (): Integration => ({
           last = m.value;
           const [good, poor] = LIMITS[name];
           const $rating = m.value > poor ? 'poor' : m.value > good ? 'needs-improvement' : 'good';
-          track(c, '$web_vital', { $metric: name, $value: round(m.value), $rating, $metric_id: id, $navigation_type: type, ...props }, undefined, true);
+          // A tab asleep for a quarter of an hour, or a shift no layout makes, is a broken reading.
+          if (m.value >= 900_000 || (name === 'CLS' && m.value > 100)) return void c.d?.count('invalid', 'event');
+          // The vital belongs to the page that loaded, whatever route is on screen when it is sent.
+          track(c, '$web_vital', { $metric: name, $value: round(m.value), $rating, $metric_id: id, $navigation_type: type, ...props }, undefined, true, c.first);
         },
       };
       m.reset();

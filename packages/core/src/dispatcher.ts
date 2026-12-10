@@ -40,6 +40,12 @@ export interface Route {
   };
 }
 
+/** The part of the client report a request carried, taken off the books once ingest accepted it. */
+export interface Taken {
+  counts: Map<string, number>;
+  overhead: boolean;
+}
+
 export interface DispatcherOptions {
   send: Send;
   log: Log;
@@ -94,6 +100,11 @@ export class Dispatcher {
   bytes = 0;
   /** The most records queued at once since the last report. */
   high = 0;
+  /** What the SDK cost its host since the last report (api.md section 5): how long it took to start, requests made and bytes built. */
+  initMs?: number;
+  private requests = 0;
+  private raw = 0;
+  private reported = -Infinity;
   private billingSaid = false;
   stopped = false;
   inflight = new Set<Entry>();
@@ -300,7 +311,7 @@ export class Dispatcher {
   }
 
   /** Builds the request body for a route; a batch carries the pending client report. */
-  body(r: Route, entries: readonly Entry[]): { body: string; taken?: Map<string, number> } {
+  body(r: Route, entries: readonly Entry[]): { body: string; taken?: Taken } {
     const parts = entries.map((e) => e.s);
     if (r.otlp) return { body: r.otlp.wrap(parts) };
     let body =
@@ -308,18 +319,29 @@ export class Dispatcher {
         ? `{"errors":[${parts}]`
         : `{"batch":[${entries.filter((e) => e.c === 'event').map((e) => e.s)}],"identify":[${entries.filter((e) => e.c === 'identify').map((e) => e.s)}]`;
     body += `,"context":${this.o.context}${this.o.sentAt ? `,"sent_at":"${iso()}"` : ''}`;
-    if (r.path !== '/v1/batch' || !this.counts.size) return { body: body + '}' };
-    const taken = new Map(this.counts);
-    const discarded = [...taken].map(([k, quantity]) => {
-      const [reason, category] = k.split('|');
-      return { reason, category, quantity };
-    });
-    return { body: `${body},"client_report":${JSON.stringify({ discarded })}}`, taken };
+    // A client says what it cost its host with its first batch and then once a minute.
+    const overhead = !!this.o.client && mono() - this.reported >= 60_000;
+    if (r.path !== '/v1/batch' || !(this.counts.size || overhead)) return { body: body + '}' };
+    const counts = new Map(this.counts);
+    const report: { discarded?: object[]; overhead?: object } = {};
+    if (counts.size)
+      report.discarded = [...counts].map(([k, quantity]) => {
+        const [reason, category] = k.split('|');
+        return { reason, category, quantity };
+      });
+    if (overhead) report.overhead = { init_ms: this.initMs, queue_high_water: this.high, requests: this.requests, bytes_raw: this.raw };
+    return { body: `${body},"client_report":${JSON.stringify(report)}}`, taken: { counts, overhead } };
   }
 
-  commit(taken?: Map<string, number>): void {
+  commit(taken?: Taken): void {
     if (!taken) return;
-    for (const [k, n] of taken) {
+    if (taken.overhead) {
+      this.reported = mono();
+      this.initMs = undefined;
+      this.high = this.size;
+      this.requests = this.raw = 0;
+    }
+    for (const [k, n] of taken.counts) {
       const left = (this.counts.get(k) ?? 0) - n;
       if (left > 0) this.counts.set(k, left);
       else this.counts.delete(k);
@@ -331,6 +353,8 @@ export class Dispatcher {
     try {
       const built = this.body(r, entries);
       for (;;) {
+        this.requests++;
+        this.raw += built.body.length;
         const reply = await this.o.send(r.path, built.body, this.gzip);
         if (reply.status) this.answered = true;
         const d = r.otlp ? r.otlp.decide(reply) : decide(reply.status, reply.body, reply.retryAfter, reply.categories, { client: this.o.client, html: reply.html });

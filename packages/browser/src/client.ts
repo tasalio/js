@@ -44,6 +44,8 @@ const fit = (s: string): string => {
 export class BrowserClient extends DeviceClient {
   /** The current `$pageview_id`. */
   pv = '';
+  /** The context of the document's first page view, which its web vitals carry. */
+  first?: Props;
   remote: Props = {};
   /** Set by the pageviews integration; router integrations call it once a route resolves. */
   view?: (type: string) => void;

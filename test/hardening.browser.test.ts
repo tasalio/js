@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nativeFetch } from '../packages/core/src/patch';
 import * as sdk from '../packages/browser/src/index';
 import { replay } from '../packages/browser/src/replay';
@@ -193,22 +193,113 @@ it('request and navigation breadcrumbs lose userinfo, query and ids', async () =
   expect(c.page.crumbs.find((b) => b.category === 'navigation')!.data!['to']).toBe('/u/*/profile');
 });
 
-it('no dead click for new tabs, downloads or keyboard clicks', async () => {
-  const { c, ingest } = start({ defaultIntegrations: false });
-  c.use(sdk.clicks());
+describe('clicks (spec section 8)', () => {
   const make = (html: string) => {
     const box = document.createElement('div');
     box.innerHTML = html;
     document.body.append(box);
     return box.firstElementChild as HTMLElement;
   };
-  make('<a href="https://example.com/x" target="_blank">new tab</a>').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
-  make('<a href="/file.pdf" download>file</a>').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
-  make('<button>keyboard</button>').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
-  make('<button>dead</button>').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
-  await tick(1100);
-  await sdk.flush();
-  expect(events(ingest, '$deadclick').map((e) => (e['payload'] as Props)['$text'])).toEqual(['dead']);
+  const click = (el: Element, init: MouseEventInit = {}) => el.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, cancelable: true, detail: 1, ...init }));
+  /** The app handles it, so the test page stays where it is. */
+  const held = (el: HTMLElement) => (el.addEventListener('click', (e) => e.preventDefault()), el.addEventListener('submit', (e) => e.preventDefault()), el);
+  const shadowButton = (label: string) => {
+    const root = make('<div></div>').attachShadow({ mode: 'open' });
+    root.innerHTML = `<button>${label}</button>`;
+    return root.firstElementChild as HTMLElement;
+  };
+  const texts = (ingest: Ingest, name: string) => events(ingest, name).map((e) => (e['payload'] as Props)['$text']);
+  const clock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance', 'requestAnimationFrame'] });
+  afterEach(() => void vi.useRealTimers());
+
+  it('a dead click waits 2.5 seconds, and is none for a new tab, a download, a keyboard or modifier click, a link that leaves, a form submit or a no-capture element', async () => {
+    const { c, ingest } = start({ defaultIntegrations: false });
+    c.use(sdk.clicks());
+    clock();
+    // Built before the first click: adding an element is a change to the page.
+    const quiet = [
+      held(make('<a href="https://example.com/x" target="_blank">new tab</a>')),
+      held(make('<a href="/file.pdf" download>file</a>')),
+      held(make('<a href="https://elsewhere.example/x">another origin</a>')),
+      held(make('<a href="mailto:dana@example.com">mail</a>')),
+      held(make('<form><button>submit</button></form>')).firstElementChild!,
+      make('<div class="tsl-no-capture"><button>not captured</button></div>').firstElementChild!,
+    ];
+    const [keyboard, modifier, dead, shadowed] = [make('<button>keyboard</button>'), make('<button>modifier</button>'), make('<button>dead</button>'), shadowButton('dead in a shadow root')];
+    await vi.advanceTimersByTimeAsync(10);
+    quiet.forEach((el) => click(el));
+    click(keyboard, { detail: 0 });
+    click(modifier, { metaKey: true });
+    click(dead);
+    click(shadowed);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(c.d!.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(600);
+    await sdk.flush();
+    expect(texts(ingest, '$deadclick')).toEqual(['dead', 'dead in a shadow root']);
+  });
+
+  it('a click is not dead when the page changes late in the window, inside a shadow root, or loses focus', async () => {
+    const { c, ingest } = start({ defaultIntegrations: false });
+    c.use(sdk.clicks());
+    clock();
+    const late = make('<button>late</button>');
+    click(late);
+    await vi.advanceTimersByTimeAsync(2000);
+    late.setAttribute('aria-busy', 'true');
+    await vi.advanceTimersByTimeAsync(600);
+    const inner = shadowButton('shadow');
+    click(inner);
+    inner.textContent = 'changed';
+    await vi.advanceTimersByTimeAsync(2600);
+    click(make('<button>blurred</button>'));
+    await vi.advanceTimersByTimeAsync(100);
+    dispatchEvent(new Event('blur'));
+    await vi.advanceTimersByTimeAsync(2600);
+    await sdk.flush();
+    expect(texts(ingest, '$deadclick')).toEqual([]);
+  });
+
+  it('a rage click is three real clicks in one place: no keyboard clicks, steppers or selected text; its text is masked like replay, filtered, and blank for a card number', async () => {
+    const { c, ingest } = start({ defaultIntegrations: false });
+    c.use(sdk.clicks());
+    clock();
+    const thrice = (el: Element, init: MouseEventInit = {}) => {
+      for (let i = 0; i < 3; i++) click(el, { clientX: 10, clientY: 10, ...init });
+    };
+    thrice(make('<span>angry</span>'));
+    thrice(make('<span>held enter</span>'), { detail: 0 });
+    thrice(make('<input type="number">'));
+    thrice(make('<span role="button" aria-label="Next page">›</span>'));
+    thrice(make('<div class="tsl-no-capture"><span>not captured</span></div>').firstElementChild!);
+    thrice(make('<span class="tsl-mask">Dana Scully</span>'));
+    thrice(make('<span>4242 4242 4242 4242</span>'));
+    thrice(make('<span>pay xyz_sk_4eC39HqLyjWDarjtT1zdp7dc</span>'));
+    await vi.advanceTimersByTimeAsync(50);
+    const selected = make('<p>select me</p>');
+    getSelection()!.selectAllChildren(selected);
+    thrice(selected);
+    await vi.advanceTimersByTimeAsync(50);
+    getSelection()!.removeAllRanges();
+    await sdk.flush();
+    expect(texts(ingest, '$rageclick')).toEqual(['angry', '', '', 'pay [Filtered]']);
+  });
+
+  it('scrolling reads the page after the paint, once, and the depth reaches the engagement event', async () => {
+    const { c, ingest } = start({ defaultIntegrations: false, integrations: [sdk.pageviews()] });
+    await tick(20);
+    const tall = make('<div style="height: 5000px"></div>');
+    const read = vi.spyOn(document.documentElement, 'scrollHeight', 'get');
+    scrollTo(0, 1500);
+    for (let i = 0; i < 20; i++) dispatchEvent(new Event('scroll'));
+    expect(read).not.toHaveBeenCalled();
+    await tick(100);
+    expect(read).toHaveBeenCalledTimes(1);
+    c.emit('hide');
+    await sdk.flush();
+    tall.remove();
+    expect((events(ingest, '$engagement')[0]!['payload'] as Props)['$scroll_depth']).toBeGreaterThan(20);
+  });
 });
 
 it('a hash router sends a page view per route', async () => {
