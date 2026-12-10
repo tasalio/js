@@ -5,7 +5,7 @@ import { clean } from './normalize';
 import { COMMON, patterns, resolve, type CommonOptions, type Integration, type Pattern } from './options';
 import type { Scope } from './scope';
 import { describeDrop, parseTraits, validId } from './traits';
-import { iso, isObj, now, sampled, str, uuid, within, type Props } from './util';
+import { iso, isObj, mono, sampled, str, uuid, within, type Props } from './util';
 
 export interface Actor {
   user_id?: string;
@@ -221,7 +221,7 @@ export abstract class Core {
   /** A client sends at most 10 events and 10 errors a second, in bursts of up to 100, so a runaway loop costs neither the page nor the project. */
   private spend(c: Category): boolean {
     if (!this.client || (c !== 'event' && c !== 'error')) return true;
-    const t = now();
+    const t = mono();
     const [left, at] = this.tokens.get(c) ?? [100, t];
     const have = Math.min(100, left + (t - at) / 100);
     if (have < 1) return false;

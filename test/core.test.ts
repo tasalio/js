@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { Core } from '../packages/core/src/client';
 import { decide, held, retryAfter } from '../packages/core/src/decide';
 import { Dispatcher, type DispatcherOptions, type Reply, type Send } from '../packages/core/src/dispatcher';
 import { Log } from '../packages/core/src/log';
 import { installNoise, parseStack, type Exception } from '../packages/core/src/errors';
 import * as L from '../packages/core/src/limits';
-import { newTrace } from '../packages/core/src/scope';
+import { newScope, newTrace } from '../packages/core/src/scope';
 import { sample } from '../packages/core/src/trace';
 import { reducePath, reduceUrl } from '../packages/core/src/normalize';
 import { parseTraits } from '../packages/core/src/traits';
@@ -171,4 +172,40 @@ describe('debug ids (spec section 24)', () => {
       delete g['_tasalioDebugIds'];
     }
   });
+});
+
+class TestClient extends Core {
+  readonly page = newScope();
+  sent: string[] = [];
+  constructor(o: Record<string, unknown> = {}) {
+    super({ key: 'tsl_pk_test', ...o }, 'test', '0.0.0', true);
+  }
+  scope() {
+    return this.page;
+  }
+  actor() {
+    return {};
+  }
+  setUser() {}
+  async send(_path: string, body: string): Promise<Reply> {
+    this.sent.push(body);
+    return { status: 202, body: null, retryAfter: 0, categories: '' };
+  }
+}
+
+it('the client rate limit refills on a monotonic clock, so a wall clock moved back never blocks capture', async () => {
+  const wall = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+  const mono = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const c = new TestClient();
+  try {
+    for (let i = 0; i < 100; i++) expect(c.submit('event', { name: 'e' })).toBe(true);
+    expect(c.submit('event', { name: 'e' })).toBe(false);
+    wall.mockReturnValue(1_800_000_000_000 - 3_600_000);
+    mono.mockReturnValue(3000);
+    expect(c.submit('event', { name: 'e' })).toBe(true);
+  } finally {
+    wall.mockRestore();
+    mono.mockRestore();
+    await c.close(0);
+  }
 });

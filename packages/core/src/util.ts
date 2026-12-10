@@ -4,6 +4,9 @@ export const isObj = (v: unknown): v is Props => typeof v === 'object' && v !== 
 
 export const now = (): number => Date.now();
 
+/** Milliseconds on a clock that never goes back, for intervals. */
+export const mono = (): number => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+
 export const iso = (ms: number = now()): string => new Date(ms).toISOString();
 
 export function str(v: unknown): string {
