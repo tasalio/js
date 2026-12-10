@@ -4,12 +4,12 @@ import { DEVICE_DEFAULTS, DeviceClient, setConsent, type DeviceOptions, type Sav
 import type { Entry } from '@tasalio/core/dispatcher';
 import { capture, captureMessage as coreMessage, debugIds, installNoise, type Exception, type Hint } from '@tasalio/core/errors';
 import { gzip, post, type Fetch } from '@tasalio/core/http';
-import { reduceUrl } from '@tasalio/core/normalize';
+import { reducePage, reduceUrl } from '@tasalio/core/normalize';
 import type { Breadcrumb, EventName, EventProps, Integration } from '@tasalio/core/options';
 import { onRequest } from '@tasalio/core/patch';
 import { consoleCrumbs, addBreadcrumb as crumb, fork, handle, newTrace, register as reg, setContext as ctx, setTag as tag, setTags as tags, setUser as user, unregister as unreg, type ScopeHandle } from '@tasalio/core/scope';
 import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
-import { hex, isObj, timer, within, type Props } from '@tasalio/core/util';
+import { attempt, hex, isObj, timer, within, type Props } from '@tasalio/core/util';
 import { VERSION } from './version';
 
 /** Where identity and the unsent queue live: AsyncStorage, an MMKV wrapper or your own. */
@@ -58,31 +58,42 @@ export class MobileClient extends DeviceClient {
   private saving?: ReturnType<typeof setTimeout>;
   private writing: Promise<unknown> = Promise.resolve();
 
-  constructor(options: unknown, storage: Storage | Promise<Storage | undefined> | undefined, private info: Props, defaults: Integration[]) {
-    super(options, 'tasalio-react-native', VERSION, true, {}, { ...DEVICE_DEFAULTS, persistence: 'storage' });
+  /**
+   * `info` is the device's context, read again when it may have changed. `front` settles when the app next comes
+   * to the front, and is nothing when it is there now.
+   */
+  constructor(options: unknown, storage: Storage | Promise<Storage | undefined> | undefined, public info: Props, defaults: Integration[], front?: () => Promise<void> | undefined) {
+    super(options, 'tasalio-react-native', VERSION, true, {}, { ...DEVICE_DEFAULTS, persistence: 'storage', maxBatchSize: 50 });
     if (!this.d) {
       this.waiting = undefined;
       return;
     }
     this.fetch = (this.o.transport as Fetch | undefined) ?? ((url, init) => fetch(url, init));
-    const read = (k: string) => {
-      try {
-        return this.disk ? this.disk.getItem(k).catch(() => null) : null;
-      } catch {
-        return null;
-      }
+    const read = async (keys: string[]) => {
+      const values = await Promise.all(keys.map((k) => this.disk?.getItem(k)));
+      values.forEach((v, i) => typeof v === 'string' && this.mem.set(keys[i]!, v));
+    };
+    const load = async () => {
+      await read(KEYS);
+      await read(segments(this.mem.get('tsl_q')).map((n) => `tsl_q.${n}`));
     };
     const memory = this.o['persistence'] === 'memory';
     // Crash handlers first, before storage is read: a crash at startup is the one most worth having.
     if (this.o.defaultIntegrations) for (const i of defaults) if (i.name === 'errors') this.use(i);
-    this.loaded = Promise.resolve(memory ? undefined : storage).then((disk) => {
+    this.loaded = Promise.resolve(memory ? undefined : storage).then(async (disk) => {
       if (!disk && !memory) this.log.warn('no storage, so identity and unsent records last until the app closes: pass `storage` or install @react-native-async-storage/async-storage');
       this.disk = disk;
-      return Promise.all(KEYS.map(read));
-    }).then(async (values) => {
-      KEYS.forEach((k, i) => typeof values[i] === 'string' && this.mem.set(k, values[i]!));
-      const parts = segments(this.mem.get('tsl_q')).map((n) => `tsl_q.${n}`);
-      (await Promise.all(parts.map(read))).forEach((v, i) => typeof v === 'string' && this.mem.set(parts[i]!, v));
+      // Storage that cannot be read is not empty storage: a phone woken before its first unlock (a push, a prewarm)
+      // would otherwise be a new device and write over the real one. It is read again once the app is in front.
+      await load().catch(async () => {
+        this.mem.clear();
+        await front?.();
+        return load();
+      }).catch(() => {
+        this.mem.clear();
+        this.disk = undefined;
+        this.log.warn('storage could not be read: identity and unsent records last until the app closes, and what is stored is left as it is');
+      });
       this.begin(this.mem.get('tsl_consent') ?? null);
       installNoise(this);
       this.on('frames', (list) => this.frames(list as Exception[]));
@@ -274,12 +285,12 @@ function when(fn: (c: MobileClient) => void): void {
   if (c) c.waiting ? c.waiting.push(() => fn(c)) : c.guard('call', () => fn(c));
 }
 
-export function start(options: unknown, storage: Storage | Promise<Storage | undefined> | undefined, info: Props, defaults: Integration[]): MobileClient {
+export function start(options: unknown, storage: Storage | Promise<Storage | undefined> | undefined, info: Props, defaults: Integration[], front?: () => Promise<void> | undefined): MobileClient {
   if (G.__tasalio_rn__) {
     G.__tasalio_rn__.log.warn('init was called twice; the first client is kept');
     return G.__tasalio_rn__;
   }
-  return (G.__tasalio_rn__ = new MobileClient(options, storage, info, defaults));
+  return (G.__tasalio_rn__ = new MobileClient(options, storage, info, defaults, front));
 }
 
 export const getClient = (): MobileClient | undefined => G.__tasalio_rn__;
@@ -291,14 +302,26 @@ export function track<N extends EventName>(name: N, properties?: EventProps<N>, 
   when((c) => coreTrack(c, name, properties, options));
 }
 
-/** A screen view: `$screen` with the screen's name, which also becomes `$route` on what follows, and a new trace for the screen. */
+/**
+ * A screen view: `$screen` with the screen's name, which also becomes `$route` on what follows, and a new trace for
+ * the screen. A name that is a path or a deep link is reduced like a page URL once its campaign is read (spec
+ * section 19.4), so a magic link's token is never sent.
+ */
 export function screen(name: string, properties?: Record<string, unknown>): void {
   when((c) => {
     if (typeof name !== 'string' || !name) return c.log.warn('screen needs a name; nothing was sent');
-    crumb(c, c.page, { category: 'navigation', data: { from: c.screen, to: name } });
-    c.screen = c.page.route = name;
+    const campaign: Props = {};
+    const link = /^\/|^[a-z][a-z\d+.-]*:\/\//i.test(name);
+    if (link)
+      for (const pair of (name.split('#')[0]!.split('?')[1] ?? '').split('&')) {
+        const [k, v = ''] = pair.split('=');
+        if (/^utm_(source|medium|campaign|term|content)$/.test(k!)) campaign[k!] = attempt(() => decodeURIComponent(v.replace(/\+/g, ' ')), v);
+      }
+    const shown = link ? reduceUrl(name, reducePage) : name;
+    crumb(c, c.page, { category: 'navigation', data: { from: c.screen, to: shown } });
+    c.screen = c.page.route = shown;
     c.page.trace = sample(newTrace(), c.o.tracesSampleRate);
-    coreTrack(c, '$screen', { ...(isObj(properties) ? properties : {}), $screen_name: name }, undefined, true);
+    coreTrack(c, '$screen', { ...campaign, ...(isObj(properties) ? properties : {}), $screen_name: shown }, undefined, true);
   });
 }
 

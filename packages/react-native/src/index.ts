@@ -74,9 +74,20 @@ export const lifecycle = (): Integration => ({
       opened = true;
     };
     if (!away) open();
+    // The screen, the locale and the time zone change while the app runs or waits (spec section 9).
+    const refresh = () => {
+      try {
+        const { $release: _, ...context } = about();
+        c.info = context;
+      } catch {
+        // a platform without these constants keeps what it had
+      }
+    };
+    const turned = Dimensions.addEventListener?.('change', refresh);
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'active' && away) {
         away = false;
+        refresh();
         c.d?.online();
         open();
       } else if (next === 'background' && !away) {
@@ -86,7 +97,7 @@ export const lifecycle = (): Integration => ({
         void c.flush();
       }
     });
-    return () => sub.remove();
+    return () => (sub.remove(), turned?.remove());
   }) as Integration['setup'],
 });
 
@@ -111,6 +122,12 @@ export function init(options: MobileOptions = {}): MobileClient {
     storage ?? asyncStorage(),
     context,
     [errors(exceptionsManager()), lifecycle(), network(), breadcrumbs()],
+    () =>
+      AppState.currentState === 'active'
+        ? undefined
+        : new Promise((shown) => {
+            const sub = AppState.addEventListener('change', (next) => next === 'active' && (sub.remove(), shown()));
+          }),
   );
 }
 

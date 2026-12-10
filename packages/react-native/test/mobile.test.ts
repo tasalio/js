@@ -308,3 +308,102 @@ it('a launch in the background sends its first $app_open as not from the backgro
   await sdk.flush();
   expect(ingest.wire.filter((w) => w.value['name'] === '$app_open').map((w) => (w.value['payload'] as Record<string, unknown>)['$from_background'])).toEqual([false, true]);
 });
+
+it('sends at most 50 records in a request', async () => {
+  const ingest = new Ingest();
+  sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport, persistence: 'memory', flushAt: 1000 }, undefined, {}, []);
+  for (let i = 0; i < 80; i++) sdk.track('tapped', { i });
+  await sdk.flush();
+  expect(ingest.requests.filter((r) => r.path === '/v1/batch').map((r) => (r.json!['batch'] as unknown[]).length)).toEqual([50, 30]);
+});
+
+it('a screen that is a path or a deep link is reduced like a page, after its campaign is read; a name stays', async () => {
+  const ingest = new Ingest();
+  sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport, persistence: 'memory' }, undefined, {}, []);
+  sdk.screen('/orders/9f8e7d6c5b4a39281706?ref=mail&utm_source=newsletter');
+  sdk.screen('myapp://login/magic/7f3a9c2e1b7d4f6088aa?token=abc&utm_campaign=spring');
+  sdk.screen('CheckoutScreen');
+  sdk.track('after');
+  await sdk.flush();
+  expect(ingest.wire.filter((w) => w.value['name'] === '$screen').map((w) => w.value['payload'])).toEqual([
+    { $screen_name: '/orders/*', utm_source: 'newsletter' },
+    { $screen_name: 'myapp://login/magic/*', utm_campaign: 'spring' },
+    { $screen_name: 'CheckoutScreen' },
+  ]);
+  expect(JSON.stringify(ingest.wire)).not.toMatch(/9f8e7d|7f3a9c|token=abc/);
+  expect((ingest.wire.find((w) => w.value['name'] === 'after')!.value['context'] as Record<string, unknown>)['$screen_name']).toBe('CheckoutScreen');
+});
+
+it('storage that cannot be read is not empty storage: a launch in the background waits for the front, and what is stored stays', async () => {
+  disk.set('tsl_did', '0b0f6a43-1c57-4a58-9d2f-6f0f6f1d2c11');
+  let locked = true;
+  const guarded = { ...storage, getItem: async (k: string) => (locked ? Promise.reject(new Error('device is locked')) : storage.getItem(k)) };
+  rn.AppState.currentState = 'background';
+  const ingest = new Ingest();
+  const c = init({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport, storage: guarded });
+  sdk.track('woken by a push');
+  await new Promise((r) => setTimeout(r, 30));
+  expect(c.waiting).toHaveLength(1);
+  expect(ingest.requests.filter((r) => r.path !== '/v1/config')).toEqual([]);
+  locked = false;
+  rn.AppState.currentState = 'active';
+  rn.AppState.change!('active');
+  await c.loaded;
+  await sdk.flush();
+  expect(ingest.wire.find((w) => w.value['name'] === 'woken by a push')!.value['device_id']).toBe('0b0f6a43-1c57-4a58-9d2f-6f0f6f1d2c11');
+  expect(disk.get('tsl_did')).toBe('0b0f6a43-1c57-4a58-9d2f-6f0f6f1d2c11');
+});
+
+it('storage that stays unreadable at the front means memory for this launch, said once, with nothing stored replaced', async () => {
+  disk.set('tsl_did', '0b0f6a43-1c57-4a58-9d2f-6f0f6f1d2c11');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const broken = { ...storage, getItem: async () => Promise.reject(new Error('corrupt')) };
+  const ingest = new Ingest();
+  const c = init({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport, storage: broken });
+  sdk.track('opened');
+  await c.loaded;
+  await sdk.flush();
+  await c.save();
+  expect(warn.mock.calls.flat().join(' ')).toContain('storage could not be read');
+  warn.mockRestore();
+  expect(ingest.wire.find((w) => w.value['name'] === 'opened')!.value['device_id']).not.toBe('0b0f6a43-1c57-4a58-9d2f-6f0f6f1d2c11');
+  expect([...disk]).toEqual([['tsl_did', '0b0f6a43-1c57-4a58-9d2f-6f0f6f1d2c11']]);
+});
+
+it('context is read again when the app comes back or the screen changes, and carries the time zone, version and build apart', async () => {
+  const g = globalThis as { expo?: unknown };
+  g.expo = { modules: { ExpoApplication: { nativeApplicationVersion: '1.4.0', nativeBuildVersion: '57' } } };
+  const ingest = new Ingest();
+  const c = init({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport, persistence: 'memory' });
+  await c.loaded;
+  sdk.track('portrait');
+  rn.Dimensions.size = { width: 844, height: 390 };
+  rn.AppState.change!('background');
+  rn.AppState.change!('active');
+  sdk.track('landscape');
+  await sdk.flush();
+  const context = (name: string) => ingest.wire.find((w) => w.value['name'] === name)!.value['context'] as Record<string, unknown>;
+  expect(context('portrait')).toMatchObject({ $screen_width: 390, $timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, $app_version: '1.4.0', $app_build: '57' });
+  expect(context('landscape')).toMatchObject({ $screen_width: 844, $screen_height: 390 });
+});
+
+it('a fatal crash is written as one small segment before React Native hears of it, however much is queued', async () => {
+  const eu = errorUtils();
+  const forwarded: unknown[] = [];
+  eu.set((e) => forwarded.push(e));
+  const writes: [string, number][] = [];
+  const watched = { ...storage, setItem: async (k: string, v: string) => (writes.push([k, v.length]), storage.setItem(k, v)) };
+  const c = sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: offline, flushAt: 1e6, maxQueueSize: 5000 }, watched, {}, [sdk.errors()]);
+  await c.loaded;
+  for (let i = 0; i < 900; i++) sdk.track('filler', { pad: 'x'.repeat(200), more: 'y'.repeat(200), again: 'z'.repeat(200), last: 'w'.repeat(200), i });
+  await c.save();
+  writes.length = 0;
+  const boom = new Error('fatal');
+  eu.fire(boom, true);
+  for (let i = 0; i < 300 && !forwarded.length; i++) await new Promise((r) => setTimeout(r, 10));
+  expect(forwarded).toEqual([boom]);
+  const segment = writes.filter(([k]) => k.startsWith('tsl_q.'));
+  expect(segment).toHaveLength(1);
+  expect(segment[0]![1]).toBeLessThan(16_384);
+  expect(disk.get(segment[0]![0])).toContain('level\\":\\"fatal');
+});

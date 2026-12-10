@@ -468,7 +468,7 @@ it('past 100 check-ins waiting the newest is dropped, so a start already queued 
   expect(warned.join()).toMatch(/100 check-ins waiting/);
 });
 
-it('instrumentCron checks a named job in by its handle with its schedule, and skips one that runs every few seconds', async () => {
+it('scheduler hooks check in only the jobs the app gave a handle, with the job\'s schedule; every named job only when asked', async () => {
   const sentIns: Record<string, unknown>[] = [];
   const warned: string[] = [];
   sdk.init({
@@ -476,14 +476,32 @@ it('instrumentCron checks a named job in by its handle with its schedule, and sk
     transport: async (url: string, init: RequestInit) => (url.endsWith('/v1/check-ins') && sentIns.push(JSON.parse(String(init.body))), new Response('{"ok":true}')),
   });
   const jobs: (() => unknown)[] = [];
-  const cron = sdk.instrumentCron({ schedule: (_expr: string, fn: () => unknown) => void jobs.push(fn) });
+  const handles = { 'Nightly Sync!': 'nightly-sync', poller: 'poller', digest: 'weekly-digest', backup: 'backup' };
+  const cron = sdk.instrumentCron({ schedule: (_expr: string, fn: () => unknown) => void jobs.push(fn) }, handles);
   cron.schedule('0 3 * * *', () => 'synced', { name: 'Nightly Sync!', timezone: 'Europe/Amsterdam' } as never);
   cron.schedule('*/10 * * * * *', () => 'polled', { name: 'poller' } as never);
   cron.schedule('* * * * *', () => 'unnamed');
-  expect(await Promise.all(jobs.map((j) => j()))).toEqual(['synced', 'polled', 'unnamed']);
+  cron.schedule('5 * * * *', () => 'no handle', { name: 'cache warmer' } as never);
+  const CronJob = sdk.instrumentCronJob({ from: (p: { onTick: () => unknown }) => void jobs.push(p.onTick) }, handles);
+  CronJob.from({ name: 'digest', cronTime: '0 0 9 * * 1', timeZone: 'UTC', onTick: () => 'digested' } as never);
+  const schedule = sdk.instrumentNodeSchedule({ scheduleJob: (...a: unknown[]) => void jobs.push(a[a.length - 1] as () => unknown) }, handles);
+  schedule.scheduleJob('backup', { rule: '30 2 * * *', tz: 'Europe/Amsterdam' }, () => 'backed up');
+  schedule.scheduleJob('15 * * * *', () => 'no name');
+  const every = sdk.instrumentCron({ schedule: (_expr: string, fn: () => unknown) => void jobs.push(fn) }, {}, { all: true });
+  every.schedule('0 4 * * *', () => 'cleaned', { name: 'Clean Up' } as never);
+  const results: unknown[] = [];
+  for (const j of jobs) results.push(await j());
+  expect(results).toEqual(['synced', 'polled', 'unnamed', 'no handle', 'digested', 'backed up', 'no name', 'cleaned']);
   await sdk.flush();
-  expect(sentIns.map((c) => [c['handle'], c['status']])).toEqual([['nightly-sync-', 'start'], ['nightly-sync-', 'ok']]);
-  expect(sentIns[0]!['monitor']).toEqual({ name: 'Nightly Sync!', schedule: '0 3 * * *', timezone: 'Europe/Amsterdam' });
+  expect(sentIns.map((c) => [c['handle'], c['status']])).toEqual([
+    ['nightly-sync', 'start'], ['nightly-sync', 'ok'], ['weekly-digest', 'start'], ['weekly-digest', 'ok'], ['backup', 'start'], ['backup', 'ok'], ['clean-up', 'start'], ['clean-up', 'ok'],
+  ]);
+  expect(sentIns.filter((c) => c['status'] === 'start').map((c) => c['monitor'])).toEqual([
+    { name: 'Nightly Sync!', schedule: '0 3 * * *', timezone: 'Europe/Amsterdam' },
+    { name: 'digest', schedule: '0 9 * * 1', timezone: 'UTC' },
+    { name: 'backup', schedule: '30 2 * * *', timezone: 'Europe/Amsterdam' },
+    { name: 'Clean Up', schedule: '0 4 * * *' },
+  ]);
   expect(typeof sentIns[1]!['durationMs']).toBe('number');
   expect(warned.join()).toMatch(/poller.*more often than once a minute/);
 });

@@ -468,24 +468,55 @@ export function wrapHandler<E, C, R>(handler: (event: E, context: C) => R | Prom
       }
     });
 }
+/** `all: true` checks in every named job, under the handle made from its name; by default only the jobs given a handle do. */
+export interface SchedulerOptions {
+  all?: boolean;
+}
+
 /**
- * node-cron: each job scheduled with a `name` checks in to the heartbeat of that handle, created or updated from the
- * job's own schedule and timezone. `tokens` maps a job's name to another handle, or to a heartbeat's token.
+ * The job as a heartbeat (spec section 11): it checks in to the handle the app gave its name in `handles` (or a
+ * heartbeat's token), with its own schedule and timezone as the monitor's. A job the app gave no handle runs as it was.
  */
-export function instrumentCron<T extends { schedule: (...a: never[]) => unknown }>(cron: T, tokens: Record<string, string> = {}): T {
-  const schedule = cron.schedule as unknown as (expr: string, fn: (...a: unknown[]) => unknown, o?: { name?: string; timezone?: string }) => unknown;
-  (cron as unknown as { schedule: typeof schedule }).schedule = (expr, fn, o) => {
-    const name = o?.name;
-    const fields = str(expr).trim().split(/\s+/);
-    // A seconds field that is not one second of the minute runs more often than the server's floor of a minute.
-    const often = fields.length > 5 && !/^\d+$/.test(fields[0]!);
-    if (name && often) G.__tasalio_node__?.log.warn(`cron job "${name}" runs more often than once a minute: no heartbeat for it`);
-    if (!name || often) return schedule.call(cron, expr, fn, o);
-    const handle = tokens[name] ?? name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 64);
-    const monitor: MonitorConfig = { name, schedule: fields.slice(-5).join(' '), ...(o?.timezone ? { timezone: o.timezone } : {}) };
-    return schedule.call(cron, expr, (...a: unknown[]) => withHeartbeat(handle, () => fn(...a), { monitor }), o);
-  };
+function scheduled<F>(name: unknown, expr: unknown, timezone: unknown, fn: F, handles: Record<string, string>, { all }: SchedulerOptions): F {
+  if (typeof name !== 'string' || typeof fn !== 'function') return fn;
+  const handle = handles[name] ?? (all ? name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 64) : undefined);
+  if (!handle) return fn;
+  const fields = typeof expr === 'string' ? expr.trim().split(/\s+/) : [];
+  // A seconds field that is not one second of the minute runs more often than the server's floor of a minute.
+  if (fields.length > 5 && !/^\d+$/.test(fields[0]!)) {
+    G.__tasalio_node__?.log.warn(`cron job "${name}" runs more often than once a minute: no heartbeat for it`);
+    return fn;
+  }
+  const monitor: MonitorConfig | undefined = fields.length < 5 ? undefined : { name, schedule: fields.slice(-5).join(' '), ...(typeof timezone === 'string' && timezone ? { timezone } : {}) };
+  return function (this: unknown, ...a: unknown[]) {
+    return withHeartbeat(handle, () => (fn as (...a: unknown[]) => unknown).apply(this, a), { monitor });
+  } as F;
+}
+
+/** node-cron: `instrumentCron(cron, { 'nightly sync': 'nightly-sync' })`, for jobs scheduled with that `name`. */
+export function instrumentCron<T extends { schedule: (...a: never[]) => unknown }>(cron: T, handles: Record<string, string> = {}, options: SchedulerOptions = {}): T {
+  const schedule = cron.schedule as unknown as (expr: string, fn: unknown, o?: { name?: string; timezone?: string }) => unknown;
+  (cron as unknown as { schedule: typeof schedule }).schedule = (expr, fn, o) => schedule.call(cron, expr, scheduled(o?.name, expr, o?.timezone, fn, handles, options), o);
   return cron;
+}
+
+/** The `cron` package: `instrumentCronJob(CronJob, { 'nightly sync': 'nightly-sync' })`, for jobs made with `CronJob.from({ name, … })`. */
+export function instrumentCronJob<T extends { from: (params: never) => unknown }>(CronJob: T, handles: Record<string, string> = {}, options: SchedulerOptions = {}): T {
+  const from = CronJob.from as unknown as (params: Props) => unknown;
+  (CronJob as unknown as { from: typeof from }).from = (p) => from.call(CronJob, isObj(p) ? { ...p, onTick: scheduled(p['name'], p['cronTime'], p['timeZone'], p['onTick'], handles, options) } : p);
+  return CronJob;
+}
+
+/** node-schedule: `instrumentNodeSchedule(schedule, { 'nightly sync': 'nightly-sync' })`, for `scheduleJob(name, rule, fn)`. */
+export function instrumentNodeSchedule<T extends { scheduleJob: (...a: never[]) => unknown }>(schedule: T, handles: Record<string, string> = {}, options: SchedulerOptions = {}): T {
+  const scheduleJob = schedule.scheduleJob as unknown as (...a: unknown[]) => unknown;
+  (schedule as unknown as { scheduleJob: typeof scheduleJob }).scheduleJob = (...a) => {
+    if (a.length < 3) return scheduleJob.apply(schedule, a);
+    const [name, rule, fn, ...rest] = a;
+    const spec = isObj(rule) ? rule : { rule };
+    return scheduleJob.call(schedule, name, rule, scheduled(name, spec['rule'], spec['tz'], fn, handles, options), ...rest);
+  };
+  return schedule;
 }
 
 type PinoStream = { lastLevel?: number; lastObj?: unknown; lastMsg?: unknown; lastLogger?: { levels?: { labels?: Record<number, string> }; bindings?: () => Props } };
