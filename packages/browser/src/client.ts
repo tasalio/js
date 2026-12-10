@@ -3,7 +3,7 @@ import { DEVICE_DEFAULTS, DeviceClient, type DeviceOptions, type Saved } from '@
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import type { Integration } from '@tasalio/core/options';
 import { nativeFetch } from '@tasalio/core/patch';
-import { attempt, now, timer, uuid, type Props } from '@tasalio/core/util';
+import { attempt, cut, now, timer, uuid, type Props } from '@tasalio/core/util';
 import { peek as stored, stores, type Persistence } from './storage';
 import { VERSION } from './version';
 
@@ -26,6 +26,12 @@ const SCHEMA = { respectDoNotTrack: 'b', crossSubdomainCookie: 'b', autocapture:
 
 /** The page's address as records carry it: origin and path, plus the route of a hash router (`#/users/42`). */
 export const here = (): string => location.origin + location.pathname + (/^#!?\//.test(location.hash) ? location.hash.split('?')[0] : '');
+
+/** At most 255 UTF-8 bytes, ingest's limit for a context string, never ending inside a character or a %XX escape. */
+const fit = (s: string): string => {
+  const out = cut(s, 255);
+  return out === s ? s : out.replace(/%[\da-f]?$/i, '');
+};
 
 const BOT = /bot|crawl|spider|slurp|headless|phantom|selenium|puppeteer|playwright|lighthouse|pingdom|prerender|facebookexternalhit|ahrefs|semrush|yandex|petalbot|bytespider/i;
 
@@ -85,7 +91,7 @@ export class BrowserClient extends DeviceClient {
         out['$referring_domain'] = ref.hostname;
       }
       new URLSearchParams(location.search).forEach((v, k) => {
-        if (/^utm_(source|medium|campaign|term|content)$/.test(k)) out[k] = v.slice(0, 255);
+        if (/^utm_(source|medium|campaign|term|content)$/.test(k)) out[k] = v;
       });
     } catch {
       // an unparseable referrer or query is left out
@@ -96,6 +102,7 @@ export class BrowserClient extends DeviceClient {
     out['$screen_width'] = screen.width;
     out['$screen_height'] = screen.height;
     out['$browser_language'] = navigator.language;
+    for (const [k, v] of Object.entries(out)) if (typeof v === 'string') out[k] = fit(v);
     return out;
   }
 

@@ -366,3 +366,22 @@ it('optOut drops queued records that carry identity, a pending retry included, a
   expect(events(ingest, 'after')).toHaveLength(1);
   expect(ingest.reports).toEqual(expect.arrayContaining([{ reason: 'consent', category: 'event', quantity: 1 }, { reason: 'consent', category: 'identify', quantity: 1 }]));
 });
+
+it('context strings are cut to 255 UTF-8 bytes, never inside a character or a %XX escape', async () => {
+  const back = location.pathname + location.search;
+  const pad = (253 - location.origin.length) % 6;
+  history.replaceState(null, '', `/${'a'.repeat(pad)}${'é'.repeat(100)}?utm_source=${encodeURIComponent('😀'.repeat(100))}`);
+  try {
+    const { ingest } = start();
+    sdk.track('long');
+    await sdk.flush();
+    const context = events(ingest, 'long')[0]!['context'] as Record<string, string>;
+    const size = (s: string) => new TextEncoder().encode(s).length;
+    expect(size(context['$current_url']!)).toBe(254);
+    expect(context['$current_url']).toMatch(/%A9$/i);
+    expect(size(context['utm_source']!)).toBe(252);
+    expect(context['utm_source']!.isWellFormed()).toBe(true);
+  } finally {
+    history.replaceState(null, '', back);
+  }
+});
