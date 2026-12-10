@@ -348,3 +348,21 @@ it('replay records a resumed session once it is sampled, as on moving from an un
   expect(replays(second.ingest).length).toBeGreaterThan(0);
   document.body.innerHTML = '';
 });
+
+it('optOut drops queued records that carry identity, a pending retry included, and counts them', async () => {
+  const ingest = new Ingest();
+  let up = false;
+  start({ transport: (url: string, init: RequestInit) => (up ? ingest.transport(url, init) : Promise.reject(new TypeError('Failed to fetch'))) });
+  sdk.identify('u1');
+  sdk.track('before');
+  await sdk.flush();
+  sdk.optOut();
+  up = true;
+  dispatchEvent(new Event('online'));
+  sdk.track('after');
+  await sdk.flush();
+  expect(ingest.wire.filter((w) => w.value['user_id'] || w.value['device_id'] || w.value['session_id'])).toEqual([]);
+  expect(events(ingest, 'before')).toHaveLength(0);
+  expect(events(ingest, 'after')).toHaveLength(1);
+  expect(ingest.reports).toEqual(expect.arrayContaining([{ reason: 'consent', category: 'event', quantity: 1 }, { reason: 'consent', category: 'identify', quantity: 1 }]));
+});

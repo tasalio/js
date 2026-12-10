@@ -5,7 +5,7 @@ import type { CommonOptions } from './options';
 import { newScope, newTrace, type Scope } from './scope';
 import { sample } from './trace';
 import { validId } from './traits';
-import { isObj, now, uuid, type Props } from './util';
+import { attempt, isObj, now, uuid, type Props } from './util';
 
 export type Consent = 'granted' | 'pending' | 'denied';
 
@@ -116,7 +116,10 @@ export abstract class DeviceClient extends Core {
       if (next && next !== this.consent) {
         this.consent = next;
         if (next === 'granted') this.open();
-        else this.s = this.user = undefined;
+        else {
+          this.s = this.user = undefined;
+          this.forget();
+        }
         this.emit('consent', next);
       }
     }
@@ -193,6 +196,15 @@ export abstract class DeviceClient extends Core {
     this.emit('reset');
   }
 
+  /** An opt-out reaches what is already queued: no record carrying identity leaves, retries included. */
+  forget(): void {
+    const d = this.d;
+    if (!d) return;
+    const gone = d.routes.flatMap((r) => r.q).filter((e) => attempt(() => ['user_id', 'device_id', 'session_id'].some((k) => k in JSON.parse(e.s)), true));
+    d.remove(gone);
+    for (const e of gone) d.count('consent', e.c);
+  }
+
   changed(scope: Scope): void {
     if (scope === this.page) this.s?.data.set('tsl_props', JSON.stringify(this.page.props));
   }
@@ -206,6 +218,7 @@ export function setConsent(c: DeviceClient, consent: Consent): void {
     const s = c.s;
     if (s) for (const k of ['tsl_did', 'tsl_ses', 'tsl_uid', 'tsl_props', c.qkey]) s.ids.del(k), s.data.del(k);
     c.s = c.user = undefined;
+    c.forget();
   }
   if (c.o['cookielessMode'] !== 'always') (c.s ?? c.stores()).ids.set('tsl_consent', consent === 'granted' ? '1' : '0');
   c.was.consent = c.peek('tsl_consent');

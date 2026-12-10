@@ -4,7 +4,7 @@ import type { Log } from './log';
 import { bytes, iso, isObj, now, sleep, timer } from './util';
 
 export type Category = 'event' | 'identify' | 'error' | 'log' | 'span';
-export type Reason = 'queue_overflow' | 'sample_rate' | 'event_processor' | 'before_send' | 'send_error' | 'ratelimit' | 'invalid' | 'deduplicated';
+export type Reason = 'queue_overflow' | 'sample_rate' | 'event_processor' | 'before_send' | 'send_error' | 'ratelimit' | 'invalid' | 'deduplicated' | 'consent';
 
 export interface Entry {
   readonly c: Category;
