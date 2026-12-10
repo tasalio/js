@@ -235,7 +235,7 @@ export class ServerClient extends Core {
         severityNumber: SEVERITY[level],
         severityText: level,
         body: { stringValue: cut(str(message), 32_768) },
-        attributes: attrs({ ...this.clean(a, 120), ...this.ids(scope) }),
+        attributes: attrs(this.attributes(a, scope)),
         traceId: scope.trace.t,
         spanId: scope.trace.s,
       };
@@ -243,8 +243,11 @@ export class ServerClient extends Core {
     });
   }
 
-  private ids(scope: Scope): Props {
-    return { 'user.id': scope.user, 'device.id': scope.device, 'tasalio.device_id': scope.device, 'session.id': scope.session };
+  /** Attributes through `redactedKeys`, except the ids that link the record to its user, device and session. */
+  private attributes(a: Props, scope: Scope): Props {
+    const own: Props = { 'user.id': scope.user, 'device.id': scope.device, 'tasalio.device_id': scope.device, 'session.id': scope.session };
+    for (const k of Object.keys(own)) own[k] ??= typeof a[k] === 'string' ? a[k] : undefined;
+    return { ...this.clean(a, 120), ...own };
   }
 
   /** Runs `fn` inside a span that is a child of the current one; returns what `fn` returns. */
@@ -286,7 +289,7 @@ export class ServerClient extends Core {
         kind: span.kind,
         startTimeUnixNano: nanos(span.start),
         endTimeUnixNano: nanos(Math.max(span.start, now())),
-        attributes: attrs({ ...this.clean(span.attributes, 120), ...this.ids(this.scope()) }),
+        attributes: attrs(this.attributes(span.attributes, this.scope())),
         status: { code: span.error ? 2 : 0 },
       };
       this.submit('span', record, this.o['beforeSendSpan']);

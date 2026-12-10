@@ -402,3 +402,21 @@ it('a log body or object attribute cut at its limit never splits a character', a
   expect([body.isWellFormed(), attribute.isWellFormed()]).toEqual([true, true]);
   expect(Buffer.byteLength(body)).toBe(32_767);
 });
+
+it("span and log attributes go through redactedKeys, except the record's own user.id, session.id and device.id", async () => {
+  start();
+  const given = { 'user.id': 'u1', 'session.id': 's1', 'device.id': 'd1', api_token: 'secret', note: 'ok' };
+  sdk.startSpan('explicit', () => sdk.logger.info('explicit', given), { attributes: given });
+  await sdk.enterScope(async () => {
+    sdk.scopeFromRequest({ headers: { baggage: 'tasalio.session_id=s9,tasalio.device_id=d9' } });
+    sdk.setUser('u9');
+    sdk.startSpan('scoped', () => sdk.logger.info('scoped', { session: 'x' }), { attributes: { session: 'x' } });
+  });
+  await sdk.flush();
+  const logs = sent.filter((s) => s.path === '/v1/logs').flatMap((s) => (s.body as { resourceLogs: { scopeLogs: { logRecords: Record<string, unknown>[] }[] }[] }).resourceLogs[0]!.scopeLogs[0]!.logRecords);
+  const pick = (r: Record<string, unknown>, keys: string[]) => keys.map((k) => (attr(r, k) as { stringValue?: string } | undefined)?.stringValue);
+  for (const r of [spans().find((s) => s['name'] === 'explicit')!, logs.find((l) => (l['body'] as { stringValue: string }).stringValue === 'explicit')!])
+    expect(pick(r, ['user.id', 'session.id', 'device.id', 'api_token', 'note'])).toEqual(['u1', 's1', 'd1', '[Filtered]', 'ok']);
+  for (const r of [spans().find((s) => s['name'] === 'scoped')!, logs.find((l) => (l['body'] as { stringValue: string }).stringValue === 'scoped')!])
+    expect(pick(r, ['user.id', 'session.id', 'device.id', 'session'])).toEqual(['u9', 's9', 'd9', '[Filtered]']);
+});
