@@ -1,8 +1,8 @@
 import { MAX_DEPTH, MAX_PROPS, MAX_STRING } from './limits';
-import { FILTERED, sensitive, type KeyEntry } from './redact';
+import { FILTERED, reducePage, reducePath, reduceUrl, sensitive, type KeyEntry } from './redact';
 import { attempt, cut, isObj, str, type Props } from './util';
 
-export { FILTERED, sensitive };
+export { FILTERED, reducePage, reducePath, reduceUrl, sensitive };
 const UNSAFE = ['__proto__', 'constructor', 'prototype'];
 
 export interface Bounds {
@@ -10,34 +10,6 @@ export interface Bounds {
   readonly string?: number;
   readonly depth?: number;
   readonly keys?: number;
-}
-
-/** A path without query and fragment, each id, email or token segment as `*` (spec section 19). */
-export const reducePath = (path: string): string =>
-  path
-    .split(/[?#]/)[0]!
-    .split('/')
-    .map((s) => {
-      const d = attempt(() => decodeURIComponent(s), s);
-      return /^\d+$/.test(d) || d.includes('@') || (d.length >= 16 && /\d|^[\da-f-]+$/i.test(d)) ? '*' : s;
-    })
-    .join('/');
-
-/** A page or screen path in a client: tokens and emails go, short numeric ids stay (spec section 19.4). */
-export const reducePage = (path: string): string =>
-  path
-    .split(/[?#]/)[0]!
-    .split('/')
-    .map((s) => {
-      const d = attempt(() => decodeURIComponent(s), s);
-      return d.includes('@') || (d.length >= 16 && /\d|^[\da-f-]+$/i.test(d)) ? '*' : s;
-    })
-    .join('/');
-
-/** A URL without userinfo, query and fragment, its path reduced. */
-export function reduceUrl(url: string, path = reducePath): string {
-  const m = /^([a-z][a-z\d+.-]*:\/\/)(?:[^@/?#]*@)?([^/?#]*)(.*)$/is.exec(url);
-  return m ? m[1]! + m[2]! + path(m[3]!) : path(url);
 }
 
 function keysOf(v: object): string[] {

@@ -5,7 +5,7 @@ import { capture, captureMessage as coreMessage, installNoise, type Hint } from 
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import { BOTS, OTLP_BODY, OTLP_LONG_VALUE, SLACK } from '@tasalio/core/limits';
 import { clean, reducePath, reduceUrl } from '@tasalio/core/normalize';
-import { FILTERED, OWN_IDS, redactText, scrubTelemetry, sensitive } from '@tasalio/core/redact';
+import { FILTERED, OWN_IDS, redactText, scrubTelemetry, sensitive, SPAN_URLS } from '@tasalio/core/redact';
 import type { CommonOptions, Integration } from '@tasalio/core/options';
 import { addBreadcrumb, fork, handle, newScope, newTrace, register, setContext, setTag, setTags, setUser, unregister, type Scope, type ScopeHandle, type Trace } from '@tasalio/core/scope';
 import { baggage, fromHeaders, propagates, sample, traceparent } from '@tasalio/core/trace';
@@ -380,8 +380,8 @@ export class ServerClient extends Core {
 
   /**
    * An OpenTelemetry span or log exporter whose records pass redaction first: attributes under `redactedKeys`
-   * (their own user, device and session ids kept) and every string value, name and body through the value
-   * patterns. Records are copied, never changed.
+   * (their own user, device and session ids kept), URL and path attributes reduced, and every string value, name
+   * and body through the value patterns. Records are copied, never changed.
    */
   redactExporter<E extends Exporter>(exporter: E): Pick<E, keyof Exporter> {
     const own = [...OWN_IDS, 'tasalio.device_id'];
@@ -396,7 +396,7 @@ export class ServerClient extends Core {
         const attributes: Props = {};
         let changed = false;
         for (const [k, v] of Object.entries(a)) {
-          attributes[k] = own.includes(k) ? v : sensitive(k, this.redact) ? FILTERED : typeof v === 'string' ? redactText(v, this.secrets) : v;
+          attributes[k] = own.includes(k) ? v : sensitive(k, this.redact) ? FILTERED : typeof v === 'string' ? redactText(SPAN_URLS.get(k)?.(v) ?? v, this.secrets) : v;
           changed ||= attributes[k] !== v;
         }
         if (changed) over['attributes'] = { value: attributes, enumerable: true };
@@ -410,7 +410,7 @@ export class ServerClient extends Core {
 
   /** Attributes bounded for OTLP, with the ids that link the record to its user, device and session as they are. */
   protected scrub(category: Category, r: Props): Props {
-    return category === 'log' || category === 'span' ? scrubTelemetry(this, r) : super.scrub(category, r);
+    return category === 'log' || category === 'span' ? scrubTelemetry(this, r, category === 'span') : super.scrub(category, r);
   }
 
   private attributes(a: Props, scope: Scope): Props {

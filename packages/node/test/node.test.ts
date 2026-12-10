@@ -822,3 +822,17 @@ it('a track, capture or flush from a hook is queued without re-entering the hook
   expect(events().map((e) => e['name']).sort()).toEqual(['a', 'from a hook', 'from a hook']);
   await client.client.close(0);
 });
+
+it('the OpenTelemetry exporter reduces URL attributes and filters the query (spec section 19.5)', async () => {
+  const url = 'https://x.test/reset/abcdef0123456789abcdef?token=secret123&card=4111111111111111';
+  const out: { attributes?: Record<string, unknown> }[] = [];
+  const exporter = start().redactExporter({ export: (records, done) => (out.push(...records), done({ code: 0 })), shutdown: async () => {} });
+  exporter.export([{ attributes: { 'url.full': url, 'http.url': url, 'url.path': '/reset/abcdef0123456789abcdef', 'http.target': '/reset/abcdef0123456789abcdef?token=secret123', 'url.query': 'token=secret123&card=4111111111111111' } }], () => {});
+  expect(out[0]!.attributes).toEqual({
+    'url.full': 'https://x.test/reset/*',
+    'http.url': 'https://x.test/reset/*',
+    'url.path': '/reset/*',
+    'http.target': '/reset/*',
+    'url.query': 'token=[Filtered]&card=[Filtered]',
+  });
+});

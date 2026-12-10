@@ -1,10 +1,41 @@
 import type { Category } from './dispatcher';
 import { MAX_FRAME_STRING, MAX_MESSAGE, MAX_STACK_RAW, MAX_STRING, MAX_TAG_VALUE, MAX_TRAIT_VALUE, OTLP_BODY, OTLP_LONG_KEYS, OTLP_LONG_VALUE, OTLP_NAME, OTLP_VALUE, REDACT, REDACT_MIN_BYTES, SENSITIVE, SLACK, type RedactCheck } from './limits';
-import { bytes, cut, isObj, type Props } from './util';
+import { attempt, bytes, cut, isObj, type Props } from './util';
 
 export const FILTERED = '[Filtered]';
 /** A span's or log's own identity, which key redaction leaves alone (spec section 19.2). */
 export const OWN_IDS = ['user.id', 'session.id', 'device.id'];
+
+/** A path without query and fragment, each id, email or token segment as `*` (spec section 19). */
+export const reducePath = (path: string): string =>
+  path
+    .split(/[?#]/)[0]!
+    .split('/')
+    .map((s) => {
+      const d = attempt(() => decodeURIComponent(s), s);
+      return /^\d+$/.test(d) || d.includes('@') || (d.length >= 16 && /\d|^[\da-f-]+$/i.test(d)) ? '*' : s;
+    })
+    .join('/');
+
+/** A page or screen path in a client: tokens and emails go, short numeric ids stay (spec section 19.4). */
+export const reducePage = (path: string): string =>
+  path
+    .split(/[?#]/)[0]!
+    .split('/')
+    .map((s) => {
+      const d = attempt(() => decodeURIComponent(s), s);
+      return d.includes('@') || (d.length >= 16 && /\d|^[\da-f-]+$/i.test(d)) ? '*' : s;
+    })
+    .join('/');
+
+/** A URL without userinfo, query and fragment, its path reduced. */
+export function reduceUrl(url: string, path = reducePath): string {
+  const m = /^([a-z][a-z\d+.-]*:\/\/)(?:[^@/?#]*@)?([^/?#]*)(.*)$/is.exec(url);
+  return m ? m[1]! + m[2]! + path(m[3]!) : path(url);
+}
+
+/** Span attributes that carry a URL or a path, reduced on every span (spec section 19.5). */
+export const SPAN_URLS = /* @__PURE__ */ new Map<string, (s: string) => string>([['url.full', reduceUrl], ['http.url', reduceUrl], ['url.path', reducePath], ['http.target', reducePath]]);
 
 const LUHN = [0, 2, 4, 6, 8, 1, 3, 5, 7, 9];
 /** Whether the digits of `text`, 13 to 19 of them, pass the check a card number does. */
@@ -116,13 +147,15 @@ export function deep(r: Redactor, v: unknown, limit: number, depth = 0): unknown
 type KV = { key: string; value?: Props };
 
 /** OTLP attributes: a sensitive key's value is filtered, every string passes the value patterns. */
-function attributes(r: Redactor, list: unknown): unknown {
+function attributes(r: Redactor, list: unknown, urls?: typeof SPAN_URLS): unknown {
   if (!Array.isArray(list)) return list;
   return (list as KV[]).map((a) => {
     if (!isObj(a) || typeof a.key !== 'string' || OWN_IDS.includes(a.key)) return a;
     if (sensitive(a.key, r.redact)) return { key: a.key, value: { stringValue: FILTERED } };
     const s = a.value?.['stringValue'];
-    return typeof s === 'string' ? { key: a.key, value: { stringValue: text(r, s, OTLP_LONG_KEYS.includes(a.key) ? OTLP_LONG_VALUE : OTLP_VALUE) } } : a;
+    if (typeof s !== 'string') return a;
+    const reduce = urls?.get(a.key);
+    return { key: a.key, value: { stringValue: text(r, reduce ? reduce(s) : s, OTLP_LONG_KEYS.includes(a.key) ? OTLP_LONG_VALUE : OTLP_VALUE) } };
   });
 }
 
@@ -133,11 +166,11 @@ const each = (out: Props, key: string, fn: (v: Props) => Props): void => {
 };
 
 /** A log record or a span, which only a server sends: kept apart so a page does not carry it. */
-export function scrubTelemetry(r: Redactor, record: Props): Props {
+export function scrubTelemetry(r: Redactor, record: Props, span: boolean): Props {
   const out = { ...record };
   if (typeof out['name'] === 'string') out['name'] = text(r, out['name'], OTLP_NAME);
   if (isObj(out['body'])) out['body'] = typeof out['body']['stringValue'] === 'string' ? { stringValue: text(r, out['body']['stringValue'], OTLP_BODY) } : out['body'];
-  out['attributes'] = attributes(r, out['attributes']);
+  out['attributes'] = attributes(r, out['attributes'], span ? SPAN_URLS : undefined);
   each(out, 'events', (e) => ({ ...e, attributes: attributes(r, e['attributes']) }));
   return out;
 }
