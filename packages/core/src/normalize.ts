@@ -67,7 +67,10 @@ export function clean(input: unknown, b: Bounds): Props {
 function value(parent: object, key: string, depth: number, b: Bounds, path: Set<unknown>, budget: { n: number }): unknown {
   if (sensitive(key, b.redact)) return FILTERED;
   try {
-    return shape((parent as Props)[key], depth, b, path, budget);
+    // A getter or a proxy's get trap is the app's code: only stored values are read.
+    const own = Object.getOwnPropertyDescriptor(parent, key);
+    if (!own) return undefined;
+    return 'value' in own ? shape(own.value, depth, b, path, budget) : '[Getter]';
   } catch {
     return '[Unreadable]';
   }

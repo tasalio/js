@@ -7,7 +7,7 @@ import { installNoise, parseStack, type Exception } from '../packages/core/src/e
 import * as L from '../packages/core/src/limits';
 import { newScope, newTrace } from '../packages/core/src/scope';
 import { sample } from '../packages/core/src/trace';
-import { reducePath, reduceUrl } from '../packages/core/src/normalize';
+import { clean, reducePath, reduceUrl } from '../packages/core/src/normalize';
 import { parseTraits } from '../packages/core/src/traits';
 import { fnv } from '../packages/core/src/util';
 import blocked from '../spec/contracts/blocked-ids.json';
@@ -275,4 +275,17 @@ it("an app's own traceparent stays as it set it, on fetch and on XMLHttpRequest"
     if (saved.window === undefined) delete g['window'];
     if (saved.XMLHttpRequest === undefined) delete g['XMLHttpRequest'];
   }
+});
+
+it('normalising reads own data properties only: no getter and no proxy get trap runs', () => {
+  let calls = 0;
+  const input = {
+    a: { y: 2, get x() {
+      calls++;
+      return 1;
+    } },
+    p: new Proxy({ k: 1 }, { get: () => (calls++, 'trap') }),
+  };
+  expect(clean(input, { redact: [] })).toEqual({ a: { y: 2, x: '[Getter]' }, p: { k: 1 } });
+  expect(calls).toBe(0);
 });
