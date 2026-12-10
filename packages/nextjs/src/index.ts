@@ -1,10 +1,10 @@
 import { VERSION, type NodeOptions } from '@tasalio/node';
 
 type Compile = (metadata: { distDir: string; projectDir: string }) => Promise<void>;
-type NextConfig = Record<string, unknown> & { rewrites?: () => Promise<unknown> | unknown; compiler?: Record<string, unknown> & { runAfterProductionCompile?: Compile } };
+type NextConfig = Record<string, unknown> & { compiler?: Record<string, unknown> & { runAfterProductionCompile?: Compile } };
 
 export interface TasalioNextOptions {
-  /** Serve ingest from your own domain under this path (`/t`), past ad blockers. Set the browser's `host` to it. */
+  /** The path `tunnel()` is served under (`/t`), so its requests get no span. Set the browser's `host` to it. */
   tunnelRoute?: string;
   /** Ingest address the tunnel forwards to. Default `https://in.tasalio.com`. */
   host?: string;
@@ -58,18 +58,49 @@ export function withTasalio<T>(config: T = {} as T, options: TasalioNextOptions 
     if (made) out['productionBrowserSourceMaps'] = true;
     out.compiler = { ...out.compiler, runAfterProductionCompile: afterCompile(out.compiler?.runAfterProductionCompile, options, cli, made && options.deleteSourcemapsAfterUpload !== false) };
   }
-  const tunnel = options.tunnelRoute?.replace(/\/+$/, '');
-  if (tunnel) {
+  const route = options.tunnelRoute?.replace(/\/+$/, '');
+  if (route) {
     const host = (options.host ?? process.env['TASALIO_HOST'] ?? 'https://in.tasalio.com').replace(/\/+$/, '');
-    out['env'] = { ...(out['env'] as object | undefined), TASALIO_TUNNEL_ROUTE: tunnel };
-    const previous = out.rewrites;
-    out.rewrites = async () => {
-      const ours = { source: `${tunnel}/:path*`, destination: `${host}/:path*` };
-      const theirs = previous ? await previous() : [];
-      return Array.isArray(theirs) ? [ours, ...theirs] : { ...(theirs as object), beforeFiles: [ours, ...(((theirs as { beforeFiles?: unknown[] }).beforeFiles) ?? [])] };
-    };
+    out['env'] = { ...(out['env'] as object | undefined), TASALIO_TUNNEL_ROUTE: route, TASALIO_TUNNEL_HOST: host };
   }
   return out as T;
+}
+
+const FORWARDED = ['content-type', 'content-encoding', 'authorization'];
+const ANSWERED = ['content-type', 'retry-after', 'x-ratelimit-categories'];
+
+/**
+ * The tunnel to ingest from your own domain, past ad blockers: `export const { GET, POST } = tunnel();` in
+ * `app/t/[...path]/route.ts`. It forwards the body, its type and encoding and the key, never the visitor's
+ * cookies or other headers, and answers 503 when ingest cannot be reached, which the browser SDK retries.
+ */
+export function tunnel(options: { host?: string } = {}) {
+  const handler = async (request: Request): Promise<Response> => {
+    const host = (options.host ?? process.env['TASALIO_TUNNEL_HOST'] ?? process.env['TASALIO_HOST'] ?? 'https://in.tasalio.com').replace(/\/+$/, '');
+    const url = new URL(request.url);
+    const at = url.pathname.indexOf('/v1/');
+    if (at < 0) return new Response(null, { status: 404 });
+    const headers = new Headers();
+    for (const name of FORWARDED) {
+      const v = request.headers.get(name);
+      if (v !== null) headers.set(name, v);
+    }
+    const key = url.searchParams.get('_k');
+    const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();
+    let res: Response;
+    try {
+      res = await fetch(`${host}${url.pathname.slice(at)}${key === null ? '' : `?_k=${encodeURIComponent(key)}`}`, { method: request.method, headers, body, redirect: 'manual' });
+    } catch {
+      return new Response(null, { status: 503 });
+    }
+    const answer = new Headers();
+    for (const name of ANSWERED) {
+      const v = res.headers.get(name);
+      if (v !== null) answer.set(name, v);
+    }
+    return new Response(res.body, { status: res.status, headers: answer });
+  };
+  return { GET: handler, POST: handler };
 }
 
 const sdk = async () => (process.env['NEXT_RUNTIME'] === 'edge' ? await import('@tasalio/node/edge') : await import('@tasalio/node'));

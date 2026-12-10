@@ -16,6 +16,10 @@ import { withTasalio } from '@tasalio/nextjs';
 const nextConfig: NextConfig = {};
 export default withTasalio(nextConfig, { tunnelRoute: '/t' });
 
+// app/t/[...path]/route.ts: ingest from your own domain, with the key and never the visitor's cookies
+import { tunnel } from '@tasalio/nextjs';
+export const { GET, POST } = tunnel();
+
 // instrumentation.ts (TASALIO_KEY = the secret key)
 export { register, onRequestError } from '@tasalio/nextjs';
 
@@ -37,7 +41,7 @@ export default function Error({ error }: { error: Error & { digest?: string } })
 
 ## Pages Router
 
-`next.config`, `instrumentation.ts` and `instrumentation-client.ts` are the same. Errors the browser renders `_error` for are reported from `pages/_error.tsx`; errors on the server reach `onRequestError`.
+`next.config`, `instrumentation.ts`, `instrumentation-client.ts` and the tunnel's `app/t/[...path]/route.ts` are the same; a route handler in `app/` works beside `pages/`. Errors the browser renders `_error` for are reported from `pages/_error.tsx`; errors on the server reach `onRequestError`.
 
 ```tsx
 // pages/_error.tsx
@@ -76,8 +80,8 @@ With `@tasalio/cli` installed, `withTasalio()` turns on browser source maps and,
 
 | Option | Default | |
 |---|---|---|
-| `tunnelRoute` | none | Serve ingest from your own domain under this path, past ad blockers. Set the browser's `host` to it |
-| `host` | `TASALIO_HOST`, else `https://in.tasalio.com` | Ingest address the tunnel forwards to |
+| `tunnelRoute` | none | The path `tunnel()` is served under, so its requests get no span. Set the browser's `host` to it |
+| `host` | `TASALIO_HOST`, else `https://in.tasalio.com` | Ingest address `tunnel()` forwards to |
 | `sourceMaps` | `true` | `false` turns off maps, debug ids and the upload (`TASALIO_DISABLE`) |
 | `release` | detected | The release the maps are filed under |
 | `strict` | `false` | Fail the build when stamping or uploading fails (`TASALIO_STRICT`) |

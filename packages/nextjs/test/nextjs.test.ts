@@ -17,7 +17,7 @@ vi.mock('@vercel/otel', () => otel);
 const browser = vi.hoisted(() => ({ getClient: vi.fn(() => ({})), page: vi.fn(), captureException: vi.fn(), init: vi.fn() }));
 vi.mock('@tasalio/browser', () => browser);
 
-import { onRequestError, register, withTasalio } from '../src/index';
+import { onRequestError, register, tunnel, withTasalio } from '../src/index';
 import { register as registerOtel } from '../src/otel';
 import { onRouterTransitionStart, reportPagesError } from '../src/client';
 
@@ -197,5 +197,37 @@ describe('client', () => {
     const err = new Error('client');
     reportPagesError({ err });
     expect(browser.captureException).toHaveBeenCalledWith(err, { handled: false, mechanism: 'framework', tags: undefined });
+  });
+});
+
+describe('tunnel', () => {
+  const request = () =>
+    new Request('https://shop.example/t/v1/batch?_k=tsl_pk_x&other=1', {
+      method: 'POST',
+      body: 'gz',
+      headers: { cookie: 'session=secret', authorization: 'Bearer tsl_pk_x', 'content-type': 'text/plain', 'content-encoding': 'gzip', 'x-forwarded-for': '1.2.3.4', referer: 'https://shop.example/account' },
+    });
+
+  it('withTasalio adds no rewrite: a rewrite would forward the visitor cookies', () => {
+    app('16.5.0');
+    const config = withTasalio<Config & { rewrites?: unknown }>({}, { tunnelRoute: '/t', host: 'https://in.example' });
+    expect(config.rewrites).toBeUndefined();
+    expect(config.env).toEqual({ TASALIO_TUNNEL_ROUTE: '/t', TASALIO_TUNNEL_HOST: 'https://in.example' });
+  });
+
+  it('forwards the body, its type and encoding and the key, never cookies or other headers', async () => {
+    const upstream = vi.fn(async (_url: string, _init: RequestInit) => new Response('{"ok":1}', { status: 202, headers: { 'content-type': 'application/json', 'set-cookie': 'a=b', 'retry-after': '5' } }));
+    vi.stubGlobal('fetch', upstream);
+    const res = await tunnel({ host: 'https://in.example/' }).POST(request());
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(url).toBe('https://in.example/v1/batch?_k=tsl_pk_x');
+    expect(Object.fromEntries(new Headers(init.headers))).toEqual({ authorization: 'Bearer tsl_pk_x', 'content-type': 'text/plain', 'content-encoding': 'gzip' });
+    expect(new TextDecoder().decode(init.body as ArrayBuffer)).toBe('gz');
+    expect([res.status, await res.text(), res.headers.get('retry-after'), res.headers.get('set-cookie')]).toEqual([202, '{"ok":1}', '5', null]);
+  });
+
+  it('answers 503 when ingest cannot be reached', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('fetch failed'))));
+    expect((await tunnel({ host: 'https://in.example' }).POST(request())).status).toBe(503);
   });
 });
