@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
 import { isMainThread, threadId } from 'node:worker_threads';
+import { Writable } from 'node:stream';
 import { formatWithOptions } from 'node:util';
 import { gzip } from 'node:zlib';
 import type { Category } from '@tasalio/core/dispatcher';
@@ -15,14 +16,14 @@ import type { Fetch } from '@tasalio/core/http';
 import { MAX_AGE_MS, MAX_DEPTH, MAX_STRING } from '@tasalio/core/limits';
 import type { Integration } from '@tasalio/core/options';
 import type { Scope } from '@tasalio/core/scope';
-import { cut, now, str, within } from '@tasalio/core/util';
-import { api, drain, flushIfServerless as flushAfter, ServerClient, waitUntil, wrapper, type ServerOptions } from './server';
+import { cut, isObj, now, str, within, type Props } from '@tasalio/core/util';
+import { api, drain, flushIfServerless as flushAfter, ServerClient, waitUntil, wrapper, type MonitorConfig, type ServerOptions } from './server';
 
-export type { ServerOptions as NodeOptions, SpanOptions, LogLevel, Handler, Wrap } from './server';
+export type { ServerOptions as NodeOptions, SpanOptions, LogLevel, Handler, Wrap, MonitorConfig, CheckInOptions, Heartbeat } from './server';
 export type { Breadcrumb, CommonOptions, Integration, Pattern, TasalioEvents } from '@tasalio/core/options';
 export type { Log } from '@tasalio/core/log';
-export type { Props } from '@tasalio/core/util';
 export type { Hint } from '@tasalio/core/errors';
+export type { Props };
 export type { ScopeHandle as Scope } from '@tasalio/core/scope';
 export { ServerClient };
 export { VERSION } from './version';
@@ -43,7 +44,11 @@ export interface Options extends ServerOptions {
   /** A file where records still unsent at exit wait for the next start. */
   spool?: string;
   /** Lines of source around each in-app frame. Default 5; 0 turns it off. */
+  sourceContextLines?: number;
+  /** @deprecated The earlier name of `sourceContextLines`. */
   contextLines?: number;
+  /** Flush on `SIGTERM` and `SIGINT`, then let the signal end the process as it would have, and flush when the process exits by itself. Default `true`. `TASALIO_HANDLE_SIGNALS`. */
+  handleSignals?: boolean;
 }
 
 const NODE = !('bun' in process.versions) && !('deno' in process.versions);
@@ -59,7 +64,7 @@ export const httpIntegration = (): Integration => ({
     const emit = proto.emit;
     proto.emit = function (this: unknown, event: unknown, req?: http.IncomingMessage, res?: http.ServerResponse) {
       if (event !== 'request' || !req || !res || G.__tasalio_node__ !== c || c.closed) return emit.apply(this, arguments as never);
-      return c.request({ method: req.method ?? 'GET', url: req.url ?? '/', headers: (n) => req.headers[n] }, (finish) => {
+      return c.request({ method: req.method ?? 'GET', url: req.url ?? '/', headers: (n) => req.headers[n], all: () => Object.entries(req.headers) }, (finish) => {
         c.guard('http', () => {
           const scope = c.scope();
           // Express matches the route after this point, so the scope reads it when a record is built.
@@ -169,7 +174,8 @@ export const rejectionMode = (argv = process.execArgv, options = process.env['NO
 /**
  * Uncaught exceptions and unhandled rejections are reported and flushed, then the process goes on or dies
  * exactly as Node would have without us, in every `--unhandled-rejections` mode. Not in worker threads,
- * whose crash belongs to the parent's `'error'`. On Vercel a SIGTERM flushes for 200 ms first.
+ * whose crash belongs to the parent's `'error'`. With `handleSignals`, a SIGTERM or SIGINT flushes within
+ * `shutdownTimeoutMs` (200 ms on Vercel) and then ends the process as it would have without us.
  */
 export const processIntegration = (): Integration => ({
   name: 'process',
@@ -209,31 +215,35 @@ export const processIntegration = (): Integration => ({
       }
     };
     const onExit = () => void c.close();
-    const onTerm = () => void within(c.flush(), 200, false).then(() => process.listenerCount('SIGTERM') || process.kill(process.pid, 'SIGTERM'));
+    // Registered once, so by now it is gone: with no listener of the app's the signal is raised again and does its default.
+    const onSignal = (signal: NodeJS.Signals) => void within(c.flush(), process.env['VERCEL'] ? 200 : c.o.shutdownTimeoutMs, false).then(() => process.listenerCount(signal) || process.kill(process.pid, signal));
     ours.add(onException).add(onRejection);
     process.on('uncaughtException', onException);
     process.on('unhandledRejection', onRejection);
-    process.once('beforeExit', onExit);
-    if (process.env['VERCEL']) process.once('SIGTERM', onTerm);
+    const signals = c.o['handleSignals'] === false ? [] : (['SIGTERM', 'SIGINT'] as const);
+    if (signals.length) process.once('beforeExit', onExit);
+    for (const s of signals) process.once(s, onSignal);
     return () => {
       process.off('uncaughtException', onException);
       process.off('unhandledRejection', onRejection);
       process.off('beforeExit', onExit);
-      process.off('SIGTERM', onTerm);
+      for (const s of signals) process.off(s, onSignal);
     };
   }) as Integration['setup'],
 });
 
 const FORMAT = { depth: MAX_DEPTH, maxStringLength: MAX_STRING, maxArrayLength: 100, breakLength: Infinity };
 
-/** `console.*` lines become logs. Opt in with `captureConsole: true`. */
-export const consoleIntegration = (): Integration => ({
+const CONSOLE = { debug: 'debug', log: 'info', info: 'info', warn: 'warn', error: 'error' } as const;
+
+/** `console.*` lines become logs. Opt in with `captureConsole: true`, or name the methods: `captureConsole: ['warn', 'error']`. */
+export const consoleIntegration = (methods: readonly string[] = Object.keys(CONSOLE)): Integration => ({
   name: 'console',
   setup: ((c: ServerClient) => {
-    const levels = { debug: 'debug', log: 'info', info: 'info', warn: 'warn', error: 'error' } as const;
+    const levels = CONSOLE;
     const originals: Partial<Record<keyof typeof levels, (...a: unknown[]) => void>> = {};
     let busy = false;
-    for (const [method, level] of Object.entries(levels) as [keyof typeof levels, (typeof levels)[keyof typeof levels]][]) {
+    for (const [method, level] of (Object.entries(levels) as [keyof typeof levels, (typeof levels)[keyof typeof levels]][]).filter(([m]) => methods.includes(m))) {
       const original = console[method];
       originals[method] = original;
       console[method] = (...args: unknown[]) => {
@@ -353,12 +363,15 @@ function spool(c: ServerClient, path: string): void {
  * `NO_PROXY`, without touching the app's global agent.
  */
 function nodeFetch(): Fetch {
-  const agent = (m: typeof http | typeof https) => new m.Agent({ keepAlive: true, proxyEnv: process.env } as http.AgentOptions);
+  const agent = (m: typeof http | typeof https, keepAlive = true) => new m.Agent({ keepAlive, proxyEnv: process.env } as http.AgentOptions);
   const agents = { 'http:': agent(http), 'https:': agent(https) };
-  return (url, init) =>
+  const send = (url: string, init: RequestInit, again: boolean): Promise<Response> =>
     new Promise((resolve, reject) => {
       const u = new URL(url);
-      const req = (u.protocol === 'http:' ? http : https).request(u, { method: init.method ?? 'GET', headers: init.headers as http.OutgoingHttpHeaders, agent: agents[u.protocol as 'http:'], signal: init.signal ?? undefined }, (res) => {
+      const m = u.protocol === 'http:' ? http : https;
+      let answered = false;
+      const req = m.request(u, { method: init.method ?? 'GET', headers: init.headers as http.OutgoingHttpHeaders, agent: again ? agent(m, false) : agents[u.protocol as 'http:'], signal: init.signal ?? undefined }, (res) => {
+        answered = true;
         const chunks: Buffer[] = [];
         res.on('data', (b: Buffer) => chunks.push(b));
         res.on('error', reject);
@@ -370,9 +383,11 @@ function nodeFetch(): Fetch {
       });
       // A send never keeps the process alive; an awaited flush or close holds it instead.
       req.on('socket', (socket) => socket.unref());
-      req.on('error', reject);
+      // A kept-alive socket the other end closed while it was idle: once more, on a new connection, inside the same deadline (spec section 15.2).
+      req.on('error', (e) => (!again && !answered && req.reusedSocket && e.name !== 'AbortError' ? resolve(send(url, init, true)) : reject(e)));
       req.end(init.body as Uint8Array | string | undefined);
     });
+  return (url, init) => send(url, init, false);
 }
 
 const zip = (text: string) => new Promise<Uint8Array | null>((resolve) => gzip(text, (error, out) => resolve(error ? null : out)));
@@ -395,7 +410,7 @@ function create(options: Options | undefined, defaults: Integration[]): ServerCl
   const c = new NodeClient(options, new AsyncLocalStorage<Scope>(), defaults, 'tasalio-node', NODE ? { fetch: nodeFetch(), zip } : { zip });
   if (!c.d) return c;
   void c.configure();
-  const lines = c.o['contextLines'];
+  const lines = c.o['sourceContextLines'] ?? c.o['contextLines'];
   if (lines !== 0) sourceContext(c, typeof lines === 'number' ? lines : 5);
   if (typeof c.o['spool'] === 'string') spool(c, c.o['spool']);
   return c;
@@ -408,7 +423,7 @@ export function init(options?: Options): ServerClient {
     return G.__tasalio_node__;
   }
   const o = (options ?? {}) as Options;
-  const defaults = [httpIntegration(), ...(o.processHandlers === false ? [] : [processIntegration()]), ...(o.captureConsole ? [consoleIntegration()] : [])];
+  const defaults = [httpIntegration(), ...(o.processHandlers === false ? [] : [processIntegration()]), ...(o.captureConsole ? [consoleIntegration(Array.isArray(o.captureConsole) ? o.captureConsole : undefined)] : [])];
   return (G.__tasalio_node__ = create(o, defaults));
 }
 
@@ -420,7 +435,7 @@ export function createClient(options?: Options) {
 
 export const {
   track, identify, setTraits, unsetTraits, captureException, captureMessage, setUser, setTag, setTags, setContext, register, registerOnce, unregister,
-  addBreadcrumb, reset, withScope, enterScope, scopeFromRequest, startSpan, logger, checkIn, withHeartbeat, flush, close,
+  addBreadcrumb, reset, withScope, enterScope, scopeFromRequest, startSpan, logger, checkIn, withHeartbeat, startHeartbeat, flush, close,
 } = api(get);
 export const getClient = (): ServerClient | undefined => G.__tasalio_node__;
 
@@ -453,12 +468,72 @@ export function wrapHandler<E, C, R>(handler: (event: E, context: C) => R | Prom
       }
     });
 }
-/** node-cron: jobs scheduled with a `name` that has a token in `tokens` report to their heartbeat. */
-export function instrumentCron<T extends { schedule: (...a: never[]) => unknown }>(cron: T, tokens: Record<string, string>): T {
-  const schedule = cron.schedule as unknown as (expr: string, fn: (...a: unknown[]) => unknown, o?: { name?: string }) => unknown;
+/**
+ * node-cron: each job scheduled with a `name` checks in to the heartbeat of that handle, created or updated from the
+ * job's own schedule and timezone. `tokens` maps a job's name to another handle, or to a heartbeat's token.
+ */
+export function instrumentCron<T extends { schedule: (...a: never[]) => unknown }>(cron: T, tokens: Record<string, string> = {}): T {
+  const schedule = cron.schedule as unknown as (expr: string, fn: (...a: unknown[]) => unknown, o?: { name?: string; timezone?: string }) => unknown;
   (cron as unknown as { schedule: typeof schedule }).schedule = (expr, fn, o) => {
-    const token = o?.name ? tokens[o.name] : undefined;
-    return schedule.call(cron, expr, token ? (...a: unknown[]) => withHeartbeat(token, () => fn(...a)) : fn, o);
+    const name = o?.name;
+    const fields = str(expr).trim().split(/\s+/);
+    // A seconds field that is not one second of the minute runs more often than the server's floor of a minute.
+    const often = fields.length > 5 && !/^\d+$/.test(fields[0]!);
+    if (name && often) G.__tasalio_node__?.log.warn(`cron job "${name}" runs more often than once a minute: no heartbeat for it`);
+    if (!name || often) return schedule.call(cron, expr, fn, o);
+    const handle = tokens[name] ?? name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 64);
+    const monitor: MonitorConfig = { name, schedule: fields.slice(-5).join(' '), ...(o?.timezone ? { timezone: o.timezone } : {}) };
+    return schedule.call(cron, expr, (...a: unknown[]) => withHeartbeat(handle, () => fn(...a), { monitor }), o);
   };
   return cron;
+}
+
+type PinoStream = { lastLevel?: number; lastObj?: unknown; lastMsg?: unknown; lastLogger?: { levels?: { labels?: Record<number, string> }; bindings?: () => Props } };
+
+/**
+ * A pino destination that runs in the app's own process, so a line keeps its request's trace and `flush` covers it:
+ * `pino(options, pinoStream())`, or one stream of `pino.multistream`. A line's bindings and merged object become
+ * attributes, and an `err` at error level or above is reported as an error too.
+ */
+export function pinoStream(): { write(line: string): void } {
+  const bindings = new WeakMap<object, Props>();
+  return {
+    // Asks pino for the line's level, object and logger, so nothing is parsed back out of its JSON.
+    [Symbol.for('pino.metadata')]: true,
+    write(this: PinoStream) {
+      const c = G.__tasalio_node__;
+      if (!c) return;
+      const { lastLevel: n = 30, lastObj: o, lastMsg: message, lastLogger: l } = this;
+      let bound = l && bindings.get(l);
+      if (l && !bound) bindings.set(l, (bound = c.guard('pino', () => l.bindings?.()) ?? {}));
+      const { err, ...rest } = isObj(o) ? o : {};
+      const text = typeof message === 'string' ? message : undefined;
+      c.log_(l?.levels?.labels?.[n] ?? `level${n}`, text ?? (err instanceof Error ? err : rest), { ...bound, ...rest, exception: err }, Math.min(24, Math.max(1, Math.floor(n / 10) * 4 - 3)));
+    },
+  } as { write(line: string): void };
+}
+
+/**
+ * A winston transport that runs in the app's own process: `winston.createLogger({ transports: [winstonTransport()] })`.
+ * A line's metadata becomes attributes, and the transport ends only once its lines were flushed.
+ */
+export function winstonTransport(): Writable {
+  const stream = new Writable({
+    objectMode: true,
+    write(info: Props & Record<symbol, unknown>, _encoding, done) {
+      G.__tasalio_node__?.guard('winston', () => {
+        const { level, message, timestamp: _at, stack, ...rest } = info;
+        const error = info instanceof Error ? info : ([rest['error'], rest['err']].find((e) => e instanceof Error) ?? (typeof stack === 'string' ? Object.assign(new Error(str(message)), { stack }) : undefined));
+        G.__tasalio_node__!.log_(str(info[Symbol.for('level')] ?? level), message, { ...rest, exception: error });
+      });
+      done();
+    },
+    final(done) {
+      const c = G.__tasalio_node__;
+      if (c) void c.flush().then(() => done(), () => done());
+      else done();
+    },
+  });
+  // What winston asks of a transport that is a stream: `log(info, next)`.
+  return Object.assign(stream, { log: (info: unknown, next: () => void) => void stream.write(info, next) });
 }

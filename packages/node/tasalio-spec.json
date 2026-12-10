@@ -1,12 +1,17 @@
 {
   "$schema": "https://raw.githubusercontent.com/tasalio/spec/main/schema/tasalio-spec.schema.json",
-  "spec": "1.4.0",
+  "spec": "1.5.0",
   "lib": "tasalio-node",
-  "runtimes": ["server", "edge"],
-  "capabilities": ["common", "server", "otlp", "heartbeats", "config"],
-  "skipped": {
-    "request headers: only the seven safe ones by default": "The SDK records no request headers: an error's request carries its method and path only",
-    "request headers: sendDefaultPii sends the rest with sensitive names filtered": "The SDK records no request headers: an error's request carries its method and path only",
-    "request headers: redactedKeys filters a header too": "The SDK records no request headers: an error's request carries its method and path only"
-  }
+  "runtimes": [
+    "server",
+    "edge"
+  ],
+  "capabilities": [
+    "common",
+    "server",
+    "otlp",
+    "heartbeats",
+    "config"
+  ],
+  "skipped": {}
 }

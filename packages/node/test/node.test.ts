@@ -1,11 +1,16 @@
 import http from 'node:http';
+import net from 'node:net';
 import { gunzipSync } from 'node:zlib';
 import { request as namedRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { format, inspect } from 'node:util';
+import pino from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import winston from 'winston';
 import * as sdk from '../src/index';
 import { expressErrorHandler } from '../src/express';
+import release from '../../../spec/fixtures/release.json';
+import responses from '../../../spec/fixtures/responses.json';
 import { waitUntil, withEnv, wrapFetch } from '../src/server';
 
 const sent: { path: string; body: Record<string, unknown> }[] = [];
@@ -76,13 +81,13 @@ describe('incoming node:http', () => {
     const event = (sent.find((s) => s.path === '/v1/batch')!.body['batch'] as { context: Record<string, unknown> }[])[0]!;
     const error = (sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { context: Record<string, unknown>; request: unknown }[])[0]!;
     expect([event.context['$route'], error.context['$route']]).toEqual(['/api/users/:id', '/api/users/:id']);
-    expect(error.request).toEqual({ method: 'GET', url: '/api/users/:id' });
+    expect(error.request).toMatchObject({ method: 'GET', url: '/api/users/:id' });
     const span = spans().find((s) => s['kind'] === 2)!;
     expect(span['name']).toBe('GET /api/users/:id');
     expect(attr(span, 'url.path')).toEqual({ stringValue: '/api/users/:id' });
   });
 
-  it('with no route, the span and the error carry the path with ids and tokens as *, and no request headers', async () => {
+  it('with no route, the span and the error carry the path with ids and tokens as *, and only the safe request headers', async () => {
     start();
     const server = http.createServer((_req, res) => (sdk.captureException(new Error('no route')), res.end('ok')));
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -92,7 +97,7 @@ describe('incoming node:http', () => {
     server.close();
     await sdk.flush();
     const error = (sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { request: unknown }[])[0]!;
-    expect(error.request).toEqual({ method: 'GET', url: '/reset/*/u/*' });
+    expect(error.request).toEqual({ method: 'GET', url: '/reset/*/u/*', headers: { host: `127.0.0.1:${port}` } });
     const span = spans().find((s) => s['kind'] === 2)!;
     expect(span['name']).toBe('GET /reset/*/u/*');
     expect(attr(span, 'url.path')).toEqual({ stringValue: '/reset/*/u/*' });
@@ -125,7 +130,7 @@ describe('waitUntil', () => {
     await Promise.all(later);
     expect(later).toHaveLength(1);
     expect(sent.map((s) => s.path)).toEqual(expect.arrayContaining(['/v1/errors', '/v1/traces']));
-    expect((sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { request: unknown }[])[0]!.request).toEqual({ method: 'GET', url: '/a' });
+    expect((sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { request: unknown }[])[0]!.request).toMatchObject({ method: 'GET', url: '/a' });
   });
 });
 
@@ -369,17 +374,9 @@ it('withTasalio inside a request the http integration opened adds no second scop
   expect(spans().filter((s) => s['kind'] === 2).map((s) => s['name'])).toEqual(['GET /outer']);
 });
 
-describe('the release from the environment', () => {
-  const release = (vars: Record<string, string>) => withEnv({}, (name) => vars[name] || undefined).release;
-
-  it('reads spec section 23 in its order, skipping empty values and unexpanded names', () => {
-    expect(release({ GITHUB_SHA: 'gh', HEROKU_BUILD_COMMIT: 'heroku' })).toBe('heroku');
-    expect(release({ CI_COMMIT_SHA: 'main', CI_MERGE_REQUEST_SOURCE_BRANCH_SHA: 'mr' })).toBe('mr');
-    expect(release({ GIT_COMMIT: 'generic', BUILDKITE_COMMIT: 'bk' })).toBe('bk');
-    expect(release({ SOURCE_VERSION: ' ', GIT_COMMIT: 'GIT_COMMIT', BUILD_VCS_NUMBER: 'tc' })).toBe('tc');
-    expect(release({ FLY_IMAGE_REF: 'registry.fly.io/app:x' })).toBeUndefined();
-    expect(withEnv({ release: 'code' }, () => 'env').release).toBe('code');
-  });
+describe('release.json', () => {
+  for (const c of release.cases as { name: string; env: Record<string, string>; options?: object; release: string | null }[])
+    it(c.name, () => expect(withEnv(c.options ?? {}, (name) => c.env[name] || undefined)['release'] ?? null).toBe(c.release));
 });
 
 it('console capture prints like console: placeholders, objects scrubbed and bounded, an Error with its stack', async () => {
@@ -422,17 +419,19 @@ it("span and log attributes go through redactedKeys, except the record's own use
     expect(pick(r, ['user.id', 'session.id', 'device.id', 'session'])).toEqual(['u9', 's9', 'd9', '[Filtered]']);
 });
 
-it('a heartbeat exit code outside 0-255, not an integer, or missing (killed by a signal) is a failure', async () => {
+const TOKEN = '0123456789abcdef0123456789abcdef';
+
+it('a token ping carries its exit code; one outside 1-255, not an integer, or missing (killed by a signal) is a failure, and 0 a finish', async () => {
   const paths: string[] = [];
-  sdk.init({ key: 'tsl_sk_test', host: 'https://ingest.test', processHandlers: false, contextLines: 0, transport: async (url: string) => (paths.push(new URL(url).pathname), new Response(null, { status: 202 })) });
-  for (const code of [0, 3, 255, -1, 256, 1.5, NaN, null]) await sdk.checkIn('tok', code as number);
-  expect(paths.filter((p) => p.startsWith('/v1/check-ins/')).map((p) => p.slice('/v1/check-ins/tok'.length))).toEqual(['/0', '/3', '/255', '/fail', '/fail', '/fail', '/fail', '/fail']);
+  sdk.init({ key: 'tsl_sk_test', host: 'https://ingest.test', processHandlers: false, sourceContextLines: 0, transport: async (url: string) => (paths.push(new URL(url).pathname), new Response(null, { status: 202 })) });
+  for (const code of [0, 3, 255, -1, 256, 1.5, NaN, null]) await sdk.checkIn(TOKEN, code as number);
+  expect(paths.filter((p) => p.startsWith('/v1/check-ins/')).map((p) => p.slice(`/v1/check-ins/${TOKEN}`.length))).toEqual(['', '/3', '/255', '/fail', '/fail', '/fail', '/fail', '/fail']);
 });
 
 it('withHeartbeat never waits on its pings; flush sends them in order', async () => {
   const pings: string[] = [];
   sdk.init({
-    key: 'tsl_sk_test', host: 'https://ingest.test', processHandlers: false, contextLines: 0,
+    key: 'tsl_sk_test', host: 'https://ingest.test', processHandlers: false, sourceContextLines: 0,
     transport: async (url: string) => {
       const path = new URL(url).pathname;
       if (path.startsWith('/v1/check-ins/')) await new Promise((r) => setTimeout(r, 1000));
@@ -441,10 +440,51 @@ it('withHeartbeat never waits on its pings; flush sends them in order', async ()
     },
   });
   const t = performance.now();
-  expect(await sdk.withHeartbeat('tok', () => 7)).toBe(7);
+  expect(await sdk.withHeartbeat(TOKEN, () => 7)).toBe(7);
   expect(performance.now() - t).toBeLessThan(200);
   await sdk.flush();
-  expect(pings.filter((p) => p.startsWith('/v1/check-ins/'))).toEqual(['/v1/check-ins/tok/start', '/v1/check-ins/tok']);
+  expect(pings.filter((p) => p.startsWith('/v1/check-ins/'))).toEqual([`/v1/check-ins/${TOKEN}/start`, `/v1/check-ins/${TOKEN}`]);
+});
+
+it('past 100 check-ins waiting the newest is dropped, so a start already queued keeps its finish', async () => {
+  const handles: string[] = [];
+  const warned: string[] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  sdk.init({
+    key: 'tsl_sk_test', host: 'https://ingest.test', processHandlers: false, sourceContextLines: 0, logger: { warn: (m: string) => warned.push(m) },
+    transport: async (url: string, init: RequestInit) => {
+      if (!url.endsWith('/v1/check-ins')) return new Response('{}');
+      await gate;
+      handles.push(JSON.parse(String(init.body)).handle);
+      return new Response('{"ok":true}');
+    },
+  });
+  const results = Array.from({ length: 103 }, (_, i) => sdk.checkIn(`job-${i}`));
+  open();
+  expect((await Promise.all(results)).filter(Boolean)).toHaveLength(100);
+  expect(handles).toEqual(Array.from({ length: 100 }, (_, i) => `job-${i}`));
+  expect(warned.join()).toMatch(/100 check-ins waiting/);
+});
+
+it('instrumentCron checks a named job in by its handle with its schedule, and skips one that runs every few seconds', async () => {
+  const sentIns: Record<string, unknown>[] = [];
+  const warned: string[] = [];
+  sdk.init({
+    key: 'tsl_sk_test', host: 'https://ingest.test', processHandlers: false, sourceContextLines: 0, logger: { warn: (m: string) => warned.push(m) },
+    transport: async (url: string, init: RequestInit) => (url.endsWith('/v1/check-ins') && sentIns.push(JSON.parse(String(init.body))), new Response('{"ok":true}')),
+  });
+  const jobs: (() => unknown)[] = [];
+  const cron = sdk.instrumentCron({ schedule: (_expr: string, fn: () => unknown) => void jobs.push(fn) });
+  cron.schedule('0 3 * * *', () => 'synced', { name: 'Nightly Sync!', timezone: 'Europe/Amsterdam' } as never);
+  cron.schedule('*/10 * * * * *', () => 'polled', { name: 'poller' } as never);
+  cron.schedule('* * * * *', () => 'unnamed');
+  expect(await Promise.all(jobs.map((j) => j()))).toEqual(['synced', 'polled', 'unnamed']);
+  await sdk.flush();
+  expect(sentIns.map((c) => [c['handle'], c['status']])).toEqual([['nightly-sync-', 'start'], ['nightly-sync-', 'ok']]);
+  expect(sentIns[0]!['monitor']).toEqual({ name: 'Nightly Sync!', schedule: '0 3 * * *', timezone: 'Europe/Amsterdam' });
+  expect(typeof sentIns[1]!['durationMs']).toBe('number');
+  expect(warned.join()).toMatch(/poller.*more often than once a minute/);
 });
 
 it("console capture runs the app's console first, and a throwing inspect.custom never stops capture", async () => {
@@ -555,4 +595,143 @@ it("logs through the OpenTelemetry exporter go through redactedKeys, keeping the
   }
   const record = JSON.parse(bodies[0]!).resourceLogs[0].scopeLogs[0].logRecords[0] as { attributes: { key: string; value: { stringValue: string } }[] };
   expect(Object.fromEntries(record.attributes.map((a) => [a.key, a.value.stringValue]))).toEqual({ 'user.id': 'u1', 'session.id': 's1', 'device.id': 'd1', api_token: '[Filtered]', internal_code: '[Filtered]', route: '/a' });
+});
+
+describe('logger hooks (spec section 9)', () => {
+  type Record_ = { body: { stringValue: string }; severityText: string; severityNumber: number; traceId: string; attributes: { key: string; value: Record<string, unknown> }[] };
+  const logs = () => sent.filter((s) => s.path === '/v1/logs').flatMap((s) => (s.body as { resourceLogs: { scopeLogs: { logRecords: Record_[] }[] }[] }).resourceLogs[0]!.scopeLogs[0]!.logRecords);
+  const line = (body: string) => logs().find((l) => l.body.stringValue === body)!;
+
+  it('pino, in the app\'s process: bindings and the merged object as attributes, its own level names, the trace of the unit of work, an err reported once', async () => {
+    start();
+    const logger = pino({ level: 'trace', customLevels: { audit: 35 } }, sdk.pinoStream());
+    logger.debug('below logLevel');
+    logger.child({ module: 'billing' }).info({ orderId: 7, password: 'hunter2' }, 'paid');
+    logger.audit('exported');
+    logger.error(new Error('db down'));
+    const trace = sdk.startSpan('work', () => (logger.warn('in a span'), sdk.getClient()!.scope().trace.t));
+    await sdk.flush();
+    expect(logs().map((l) => [l.body.stringValue, l.severityText, l.severityNumber])).toEqual([['paid', 'info', 9], ['exported', 'audit', 9], ['db down', 'error', 17], ['in a span', 'warn', 13]]);
+    expect(Object.fromEntries(line('paid').attributes.map((a) => [a.key, Object.values(a.value)[0]]))).toEqual({ module: 'billing', orderId: '7', password: '[Filtered]' });
+    expect(attr(line('db down') as never, 'exception.type')).toEqual({ stringValue: 'Error' });
+    expect(line('in a span').traceId).toBe(trace);
+    const errors = sent.filter((s) => s.path === '/v1/errors').flatMap((s) => s.body['errors'] as { mechanism: { type: string }; exceptions: { value: string }[] }[]);
+    expect(errors.map((e) => [e.exceptions[0]!.value, e.mechanism.type])).toEqual([['db down', 'logger']]);
+  });
+
+  it('pino as one of multistream\'s streams', async () => {
+    start();
+    pino({}, pino.multistream([{ stream: { write() {} } }, { stream: sdk.pinoStream() }])).info({ a: 1 }, 'both');
+    await sdk.flush();
+    expect(attr(line('both') as never, 'a')).toEqual({ intValue: '1' });
+  });
+
+  it('winston: metadata as attributes, its level names, and an end that waits for the flush', async () => {
+    start();
+    const transport = sdk.winstonTransport();
+    const logger = winston.createLogger({ level: 'silly', levels: winston.config.syslog.levels, transports: [transport] });
+    logger.notice('rotated', { files: 3, api_key: 'k-123456' });
+    logger.crit('disk full', { error: new Error('ENOSPC') });
+    logger.debug('below logLevel');
+    await new Promise((done) => (transport.on('finish', done), logger.end()));
+    expect(logs().map((l) => [l.body.stringValue, l.severityText, l.severityNumber])).toEqual([['rotated', 'notice', 10], ['disk full', 'crit', 18]]);
+    expect(attr(line('rotated') as never, 'api_key')).toEqual({ stringValue: '[Filtered]' });
+    expect(attr(line('disk full') as never, 'exception.message')).toEqual({ stringValue: 'ENOSPC' });
+    expect(sent.filter((s) => s.path === '/v1/errors')).toHaveLength(1);
+  });
+
+  it('captureConsole takes the methods it is given', async () => {
+    const real = { log: console.log, error: console.error };
+    console.log = console.error = () => {};
+    try {
+      sdk.init({ key: 'tsl_sk_test', host: 'https://ingest.test', transport, processHandlers: false, sourceContextLines: 0, captureConsole: ['error'] });
+      console.log('chatter');
+      console.error('failed');
+      await sdk.flush();
+      await sdk.close();
+    } finally {
+      Object.assign(console, real);
+    }
+    expect(logs().map((l) => l.body.stringValue)).toEqual(['failed']);
+  });
+});
+
+describe('the node transport on a real socket (spec section 15.2)', () => {
+  type Row = { name: string; fault?: string; ms?: number; action: string; wait: unknown };
+  /** The spec's mock ingest fault modes, played by a server of our own. */
+  const faulty = async () => {
+    const script: { fault: string; ms?: number }[] = [];
+    const sockets = new Set<net.Socket>();
+    let batches = 0;
+    const server = http.createServer((req, res) => {
+      req.resume().on('end', () => {
+        // The config answer closes its connection, so the first batch opens one of its own.
+        if (req.url !== '/v1/batch') return void res.writeHead(200, { 'content-type': 'application/json', connection: 'close' }).end('{}');
+        batches++;
+        const { fault, ms } = script.shift() ?? { fault: '' };
+        const socket = req.socket;
+        if (fault === 'hang') return;
+        if (fault === 'reset') return socket.resetAndDestroy();
+        if (fault === 'garbage') return void socket.end('\0\x7fnot http at all\r\n\r\n');
+        if (fault === 'drip') {
+          const bytes = [...'HTTP/1.1 202 Accepted\r\ncontent-length: 2\r\n\r\n{}'];
+          const t = setInterval(() => (bytes.length && !socket.destroyed ? socket.write(bytes.shift()!) : clearInterval(t)), ms ?? 1000);
+          return;
+        }
+        if (fault === 'headers-then-stall') return void res.writeHead(202, { 'content-type': 'application/json', 'content-length': '1024' }).flushHeaders();
+        if (fault === 'close-idle-sockets') res.on('finish', () => setTimeout(() => socket.destroy(), ms ?? 100));
+        res.writeHead(202, { 'content-type': 'application/json' }).end('{"received":1,"rejected":0,"errors":[]}');
+      });
+    });
+    const front = net.createServer({ pauseOnConnect: true }, (socket) => {
+      sockets.add(socket);
+      const i = script.findIndex((r) => r.fault === 'slow-accept');
+      setTimeout(() => (server.emit('connection', socket), socket.resume()), i < 0 ? 0 : (script.splice(i, 1)[0]!.ms ?? 5000)).unref();
+    });
+    await new Promise<void>((r) => front.listen(0, '127.0.0.1', r));
+    const stop = () => (sockets.forEach((s) => s.destroy()), front.close());
+    return { script, host: `http://127.0.0.1:${(front.address() as AddressInfo).port}`, batches: () => batches, sockets, stop };
+  };
+
+  for (const row of (responses.cases as Row[]).filter((r) => r.fault))
+    it(`${row.name} (${row.fault})`, async () => {
+      const ingest = await faulty();
+      const { client, track, flush } = sdk.createClient({ key: 'tsl_sk_test', host: ingest.host, requestTimeoutMs: 400, logger: {} });
+      await client.ready;
+      try {
+        if (row.fault === 'close-idle-sockets') {
+          // The first answer arrives; the server then closes the idle socket, and the next send still lands.
+          ingest.script.push({ fault: row.fault, ms: 20 });
+          track('first');
+          expect(await flush()).toBe(true);
+          await new Promise((r) => setTimeout(r, 60));
+          track('second');
+          expect(await flush()).toBe(true);
+          return;
+        }
+        ingest.script.push({ fault: row.fault!, ms: row.ms });
+        track('kept');
+        const started = performance.now();
+        expect(await flush()).toBe(false);
+        expect(performance.now() - started).toBeLessThan(400 + 250);
+        expect([row.action, row.wait, client.d!.size]).toEqual(['retry', 'escalating', 1]);
+      } finally {
+        await client.close(0);
+        ingest.stop();
+      }
+    });
+
+  it('a reused connection that resets before any response byte is sent again at once, on a new connection, outside the retry budget', async () => {
+    const ingest = await faulty();
+    const { client, track, flush } = sdk.createClient({ key: 'tsl_sk_test', host: ingest.host, requestTimeoutMs: 2000, logger: {} });
+    await client.ready;
+    track('first');
+    expect(await flush()).toBe(true);
+    ingest.script.push({ fault: 'reset' });
+    track('second');
+    expect(await flush()).toBe(true);
+    expect([ingest.batches(), ingest.sockets.size]).toEqual([3, 3]);
+    await client.close(0);
+    ingest.stop();
+  });
 });

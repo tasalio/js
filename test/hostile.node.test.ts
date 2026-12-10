@@ -2,18 +2,38 @@ import http from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import hostile from '../spec/fixtures/hostile.json';
 import * as sdk from '../packages/node/src/index';
-import { Ingest, type Props } from './runner';
+import { check, Ingest, options as named, value, type Props } from './runner';
 
 // Spec section 21: every case against @tasalio/node's public API, on a host that treats a warning as fatal.
-type Step = { do: string; args?: unknown[]; steps?: Step[]; capability?: string; withinMs?: number };
-type Case = { name: string; capability: string; steps?: Step[]; options?: unknown; host?: string[]; expect?: { requests?: Record<string, number>; logged?: { level: string; count: number }; sent?: Props[] } };
+type Step = { do: string; args?: unknown[]; steps?: Step[]; capability?: string; withinMs?: number; returns?: unknown };
+type Case = { name: string; capability: string; steps?: Step[]; options?: unknown; host?: string[]; expect?: { requests?: Record<string, number>; logged?: { level: string; count: number }; sideEffects?: number } & Props };
 
 const deep = () => {
   let v: Props = {};
   for (let i = 0; i < 20_000; i++) v = { v };
   return v;
 };
+let sideEffects = 0;
+/** Every way a value can run the app's code while it is read. */
+class SideEffect {
+  get v(): number {
+    return ++sideEffects;
+  }
+  toJSON(): number {
+    return ++sideEffects;
+  }
+  toString(): string {
+    return String(++sideEffects);
+  }
+  [Symbol.toPrimitive](): number {
+    return ++sideEffects;
+  }
+}
+Object.defineProperty(SideEffect.prototype, 'v', { enumerable: true });
 const KINDS: Record<string, () => unknown> = {
+  side_effect: () => Object.defineProperty(new SideEffect(), 'own', { enumerable: true, get: () => ++sideEffects }),
+  huge_stack: () => Object.assign(new Error('huge'), { stack: `Error: huge\n    at ${'x'.repeat(10_000_000)} (/srv/app.js:1:1)` }),
+  huge_sql: () => `SELECT * FROM t WHERE id IN (${'1,'.repeat(500_000)}1)`,
   cycle: () => {
     const a: Props = { x: {} };
     (a['x'] as Props)['self'] = a;
@@ -37,14 +57,12 @@ const render = (v: unknown): unknown => {
   if (typeof v === 'string') {
     const k = /^hostile\((\w+)\)$/.exec(v)?.[1];
     if (k) return KINDS[k]!();
-    const e = /^error\((.*)\)$/.exec(v)?.[1];
-    if (e !== undefined) return new Error(e);
     if (v === 'rejected(handled)') {
       const p = Promise.reject(new Error('handled'));
       p.catch(() => {});
       return p;
     }
-    return v;
+    return value(v);
   }
   if (Array.isArray(v)) return v.map(render);
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, render(x)]));
@@ -71,6 +89,7 @@ describe('hostile fixtures', () => {
   for (const c of (hostile as { cases: Case[] }).cases.filter((c) => c.capability !== 'browser')) {
     it(c.name, async () => {
       problems.length = 0;
+      sideEffects = 0;
       process.on('warning', onWarning);
       process.on('unhandledRejection', onRejection);
       const ingest = new Ingest([], { lib: 'tasalio-node' });
@@ -85,10 +104,12 @@ describe('hostile fixtures', () => {
         if (o['logger'] === 'throws') o['logger'] = { debug: thrower, info: thrower, warn: thrower, error: thrower };
         if (o['transport'] === 'throws') o['transport'] = thrower;
         if (o['onError'] === 'throws') o['onError'] = thrower;
+        if (o['hooks'] === 'reentrant') Object.assign(o, named({ hooks: 'reentrant' }, sdk));
         delete o['hooks'];
         const runtime = o['$runtime'];
         delete o['$runtime'];
-        if (runtime === 'unreachableHost') o['transport'] = () => new Promise(() => {});
+        // A transport stands for the whole request, name resolution included.
+        if (runtime === 'unreachableHost' || runtime === 'unresolvableHost') o['transport'] = () => new Promise(() => {});
         if (runtime === 'frozenGlobals')
           for (const [owner, key] of [[globalThis, 'fetch'], [http.Server.prototype, 'emit'], [console, 'log']] as [Props, string][]) {
             const d = Object.getOwnPropertyDescriptor(owner, key)!;
@@ -102,17 +123,17 @@ describe('hostile fixtures', () => {
 
       const run = async (steps: Step[], on: Props = sdk as unknown as Props): Promise<void> => {
         for (const step of steps) {
-          if (step.capability && !['server', 'js'].includes(step.capability)) continue;
+          if (step.capability && !['server', 'js', 'otlp'].includes(step.capability)) continue;
           const args = (step.args ?? []).map(render);
           const started = Date.now();
           if (step.do === 'scope') await sdk.withScope((s) => run(step.steps ?? [], s as unknown as Props));
           else if (step.do === 'request' || step.do === 'requestThatThrows') await request(step.do === 'requestThatThrows' ? String(args[0]) : undefined);
           else if ((step.do === 'withScope' || step.do === 'enterScope') && step.steps) await sdk[step.do](() => run(step.steps!));
           else {
-            const fn = on[step.do];
+            const fn = step.do.startsWith('logger.') ? sdk.logger[step.do.slice(7) as 'info'] : on[step.do];
             if (typeof fn !== 'function') continue;
-            const out = (fn as (...a: unknown[]) => unknown)(...args);
-            if (out instanceof Promise) await out;
+            const out = await (fn as (...a: unknown[]) => unknown)(...args);
+            if ('returns' in step) expect(out, step.do).toEqual(step.returns);
           }
           if (step.withinMs) expect(Date.now() - started, step.do).toBeLessThanOrEqual(step.withinMs);
         }
@@ -125,10 +146,9 @@ describe('hostile fixtures', () => {
       expect(problems).toEqual([]);
       for (const [path, n] of Object.entries(c.expect?.requests ?? {})) expect(ingest.requests.filter((r) => r.path === path)).toHaveLength(n);
       if (c.expect?.logged) expect(logged[c.expect.logged.level] ?? 0).toBe(c.expect.logged.count);
-      for (const s of c.expect?.sent ?? []) {
-        const body = ingest.requests.find((r) => r.path === s['endpoint'])?.json as Props | undefined;
-        expect(JSON.stringify(body)).toContain(JSON.stringify((s['identify'] as Props)['user_id']));
-      }
+      if (c.expect?.sideEffects !== undefined) expect(sideEffects).toBe(c.expect.sideEffects);
+      const { requests: _requests, logged: _logged, sideEffects: _ran, ...rest } = c.expect ?? {};
+      check(rest, ingest, { logged: [] });
     });
   }
 });

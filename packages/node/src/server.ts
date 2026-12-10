@@ -3,12 +3,14 @@ import { remoteConfig } from '@tasalio/core/config';
 import type { Category, Reply, Route } from '@tasalio/core/dispatcher';
 import { capture, captureMessage as coreMessage, installNoise, type Hint } from '@tasalio/core/errors';
 import { gzip, post, type Fetch } from '@tasalio/core/http';
-import { FILTERED, reducePath, reduceUrl, sensitive } from '@tasalio/core/normalize';
+import { BOTS, OTLP_BODY, OTLP_LONG_VALUE, SLACK } from '@tasalio/core/limits';
+import { clean, reducePath, reduceUrl } from '@tasalio/core/normalize';
+import { FILTERED, OWN_IDS, redactText, sensitive } from '@tasalio/core/redact';
 import type { CommonOptions, Integration } from '@tasalio/core/options';
 import { addBreadcrumb, fork, handle, newScope, newTrace, register, setContext, setTag, setTags, setUser, unregister, type Scope, type ScopeHandle, type Trace } from '@tasalio/core/scope';
 import { baggage, fromHeaders, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { validId } from '@tasalio/core/traits';
-import { attempt, cut, hex, isObj, now, str, within, type Props } from '@tasalio/core/util';
+import { attempt, bytes, cut, hex, isObj, mono, now, sleep, str, tail, uuid, within, type Props } from '@tasalio/core/util';
 import { VERSION } from './version';
 
 export interface ServerOptions extends CommonOptions {
@@ -22,8 +24,46 @@ export interface ServerOptions extends CommonOptions {
   beforeSendSpan?: CommonOptions['beforeSend'];
   /** Ids and tags every record starts with. */
   initialScope?: { userId?: string; deviceId?: string; tags?: Record<string, string> };
-  /** Send `console.*` lines as logs too. Default `false`. */
-  captureConsole?: boolean;
+  /** Send `console.*` lines as logs too: `true` for all of them, or the methods to take, such as `['warn', 'error']`. Default `false`. */
+  captureConsole?: boolean | ('debug' | 'log' | 'info' | 'warn' | 'error')[];
+  /** The lowest level sent as a log, by the built-in logger and every hook; `off` sends none. Default `info`. `TASALIO_LOG_LEVEL`. */
+  logLevel?: LogLevel | 'off';
+  /** Log lines a second, in bursts of ten times as many; the rest are dropped and counted. Default 1000; 0 turns it off. `TASALIO_MAX_LOGS_PER_SECOND`. */
+  maxLogsPerSecond?: number;
+  /** Heartbeat check-ins. Default `true`, and `false` when `environment` is development, dev, local, test or testing. `TASALIO_HEARTBEATS`. */
+  heartbeats?: boolean;
+  /** The values of environment variables with a secret's name become `[Filtered]` wherever they appear. Default `true`. */
+  redactEnvValues?: boolean;
+  /** Request headers an error carries besides the seven safe ones. A secret's or an address's is still left out. */
+  requestHeaders?: string[];
+  /** Sent as `host.name`. The machine's own name is never read. */
+  serverName?: string;
+}
+
+/** What creates or updates a heartbeat from code (api.md section 18.2). */
+export interface MonitorConfig {
+  name?: string;
+  /** A cron expression. */
+  schedule?: string;
+  interval_seconds?: number;
+  /** An IANA name. */
+  timezone?: string;
+  /** Minutes. */
+  grace?: number;
+}
+export interface CheckInOptions {
+  /** Pairs a start with its finish. */
+  runId?: string;
+  durationMs?: number;
+  /** The run's log: its last 10,000 bytes are kept. */
+  output?: string;
+  monitor?: MonitorConfig;
+  eventId?: string;
+}
+export interface Heartbeat {
+  /** The worker's loop is alive. Once called, a timer ping goes only after a tick. */
+  tick(): void;
+  stop(): void;
 }
 
 /** What `AsyncLocalStorage` offers; the runtime decides where it comes from. */
@@ -33,7 +73,10 @@ export interface Als<T> {
   enterWith?(store: T): void;
 }
 
-const SCHEMA = { initialScope: 'o', captureConsole: 'b', processHandlers: 'b', spool: 's', contextLines: 'n' } as const;
+const SCHEMA = {
+  initialScope: 'o', captureConsole: 'x', processHandlers: 'b', spool: 's', contextLines: 'n', sourceContextLines: 'n', logLevel: 's', maxLogsPerSecond: 'n',
+  heartbeats: 'b', handleSignals: 'b', redactEnvValues: 'b', requestHeaders: 'a', serverName: 's',
+} as const;
 type Env = (name: string) => string | undefined;
 const env: Env = (name) => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[name] || undefined;
 /** Spec section 23, in its order. The pull request head needs the event file, which edge cannot read, so GITHUB_SHA stands for it. */
@@ -42,8 +85,8 @@ const RELEASE_VARS = [
   'GITHUB_SHA', 'CI_MERGE_REQUEST_SOURCE_BRANCH_SHA', 'CI_COMMIT_SHA', 'BITBUCKET_COMMIT', 'CIRCLE_SHA1', 'BUILD_SOURCEVERSION', 'CODEBUILD_RESOLVED_SOURCE_VERSION', 'AWS_COMMIT_ID',
   'BUILDKITE_COMMIT', 'DRONE_COMMIT_SHA', 'SEMAPHORE_GIT_SHA', 'CIRRUS_CHANGE_IN_REPO', 'CM_COMMIT', 'GIT_CLONE_COMMIT_HASH', 'TRAVIS_PULL_REQUEST_SHA', 'COMMIT_REF', 'GIT_COMMIT', 'BUILD_VCS_NUMBER',
 ];
-/** The first set value that is not its own variable's name (an unexpanded template). */
-const releaseFrom = (env: Env): string | undefined => RELEASE_VARS.map((name) => (env(name)?.trim() === name ? undefined : env(name)?.trim())).find(Boolean);
+/** The first set value that is not an unexpanded template: its own variable's name, `$NAME` or `${NAME}`. */
+const releaseFrom = (env: Env): string | undefined => RELEASE_VARS.map((name) => env(name)?.trim()).find((v, i) => v && v !== RELEASE_VARS[i] && !/^\$\{?\w+\}?$/.test(v));
 
 /** Options from the code, with `TASALIO_*` variables filling what it left unset (spec section 1). */
 export function withEnv(input: unknown, env: Env): Props {
@@ -57,6 +100,11 @@ export function withEnv(input: unknown, env: Env): Props {
   const flag = (v: string | undefined) => (v === undefined ? undefined : !/^(0|false|off|no)$/i.test(v));
   fill('enabled', flag(env('TASALIO_ENABLED')));
   fill('debug', flag(env('TASALIO_DEBUG')));
+  fill('heartbeats', flag(env('TASALIO_HEARTBEATS')));
+  fill('handleSignals', flag(env('TASALIO_HANDLE_SIGNALS')));
+  fill('logLevel', env('TASALIO_LOG_LEVEL')?.toLowerCase());
+  const logs = Number(env('TASALIO_MAX_LOGS_PER_SECOND'));
+  fill('maxLogsPerSecond', env('TASALIO_MAX_LOGS_PER_SECOND') && logs >= 0 ? logs : undefined);
   const rate = Number(env('TASALIO_TRACES_SAMPLE_RATE'));
   fill('tracesSampleRate', env('TASALIO_TRACES_SAMPLE_RATE') && rate >= 0 && rate <= 1 ? rate : undefined);
   return o;
@@ -64,13 +112,20 @@ export function withEnv(input: unknown, env: Env): Props {
 
 const SEVERITY = { trace: 1, debug: 5, info: 9, warn: 13, error: 17, fatal: 21 } as const;
 export type LogLevel = keyof typeof SEVERITY;
+/** OpenTelemetry's numbers for the level names other loggers use (spec section 9). */
+const NAMED: Record<string, number> = { ...SEVERITY, silly: 1, verbose: 5, http: 9, notice: 10, warning: 13, crit: 18, critical: 18, alert: 19, emerg: 21, emergency: 21 };
+const DEV = ['development', 'dev', 'local', 'test', 'testing'];
+const TOKEN = /^[\da-f]{32}$/;
+const SAFE_HEADERS = ['accept', 'accept-language', 'content-length', 'content-type', 'host', 'referer', 'user-agent'];
+const SECRET_HEADER = /auth|token|secret|password|passwd|pwd|key|jwt|bearer|sso|saml|csrf|xsrf|credential|session|sid|identity|signature|cookie/;
+const IP_HEADER = /forwarded|(^|-)ip$/;
+/** Crawlers, headless browsers and Tasalio's own uptime probe: their requests get no span (spec section 10). */
+const BOT = new RegExp(BOTS.join('|'), 'i');
 type Value = { stringValue: string } | { intValue: string } | { doubleValue: number } | { boolValue: boolean };
 const value = (v: unknown): Value =>
-  typeof v === 'boolean' ? { boolValue: v } : typeof v === 'number' ? (Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v }) : { stringValue: cut(typeof v === 'string' ? v : JSON.stringify(v) ?? '', 2048) };
+  typeof v === 'boolean' ? { boolValue: v } : typeof v === 'number' ? (Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v }) : { stringValue: cut(typeof v === 'string' ? v : JSON.stringify(v) ?? '', OTLP_LONG_VALUE + SLACK) };
 const attrs = (m: Props) => Object.entries(m).filter(([, v]) => v !== undefined && v !== null).slice(0, 128).map(([key, v]) => ({ key, value: value(v) }));
 const nanos = (ms: number) => `${Math.round(ms * 1000)}000`;
-
-const OWN_IDS = ['user.id', 'device.id', 'tasalio.device_id', 'session.id'];
 
 /** What OpenTelemetry's span and log exporters have in common. */
 export interface Exporter {
@@ -104,7 +159,17 @@ export class ServerClient extends Core {
   ignorePath?: (path: string) => boolean;
   private spans = new Map<string, number>();
   private pings: Promise<unknown> = Promise.resolve();
+  private waiting = 0;
+  /** Handles and tokens ingest answered 404 for: a deleted heartbeat does not come back by itself. */
+  private gone = new Set<string>();
+  private refused = new Set<string>();
+  private beats = new Map<string, Heartbeat>();
+  private beating = false;
   private configured = false;
+  /** The scope the SDK's own requests run in, so what an HTTP client logs about them never becomes a record. */
+  private readonly sending: Scope = newScope();
+  private floor: number;
+  private logTokens: [left: number, at: number] = [0, 0];
 
   constructor(
     options: unknown,
@@ -114,7 +179,13 @@ export class ServerClient extends Core {
     /** How this runtime sends and compresses: Node passes `node:https` and `node:zlib`. */
     io: { fetch?: Fetch; zip?: (text: string) => Promise<Uint8Array | null> } = {},
   ) {
-    super(withEnv(options, env), lib, VERSION, false, SCHEMA, { flushAt: 100 });
+    super(withEnv(options, env), lib, VERSION, false, SCHEMA, { flushAt: 100, maxQueueSize: 10_000, logLevel: 'info', maxLogsPerSecond: 1000, redactEnvValues: true, requestHeaders: [] });
+    this.floor = this.o['logLevel'] === 'off' ? Infinity : (SEVERITY[this.o['logLevel'] as LogLevel] ?? SEVERITY.info);
+    this.logTokens = [Number(this.o['maxLogsPerSecond']) * 10, mono()];
+    this.beating = this.o.enabled && ((this.o.$given['heartbeats'] as boolean | undefined) ?? !DEV.includes(this.o.environment));
+    if (this.o['redactEnvValues'])
+      for (const [name, v] of Object.entries((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {}))
+        if (v && !/^\d+$/.test(v) && bytes(v) >= 12 && sensitive(name, this.redact)) this.secrets.push(v);
     this.fetch = (this.o.transport as Fetch | undefined) ?? io.fetch ?? (globalThis.fetch.bind(globalThis) as Fetch);
     this.zip = io.zip ?? gzip;
     const seed = isObj(this.o['initialScope']) ? this.o['initialScope'] : {};
@@ -123,7 +194,6 @@ export class ServerClient extends Core {
     if (isObj(seed['tags'])) setTags(this, this.global, seed['tags']);
     const d = this.d;
     if (!d) return;
-    d.maxBytes = 16 * 1024 * 1024;
     installNoise(this);
     const resource = JSON.stringify({
       attributes: attrs({
@@ -133,6 +203,8 @@ export class ServerClient extends Core {
         'telemetry.sdk.name': lib,
         'telemetry.sdk.language': 'nodejs',
         'telemetry.sdk.version': VERSION,
+        'process.pid': (globalThis as { process?: { pid?: number } }).process?.pid,
+        'host.name': this.o['serverName'] || undefined,
       }),
     });
     const scope = JSON.stringify({ name: lib, version: VERSION });
@@ -166,7 +238,7 @@ export class ServerClient extends Core {
   configure(): Promise<void> | undefined {
     if (this.configured || !this.d) return undefined;
     this.configured = true;
-    return (this.ready = remoteConfig(this, async (url) => this.fetch(url, { headers: { Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` } })).then(() => undefined));
+    return (this.ready = remoteConfig(this, async (url) => this.quietly(() => this.fetch(url, { headers: { Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` } }))).then(() => undefined));
   }
 
   scope(): Scope {
@@ -199,8 +271,34 @@ export class ServerClient extends Core {
       const zipped = compress && body.length >= 1024 ? await this.zip(body) : null;
       const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` };
       if (zipped) headers['Content-Encoding'] = 'gzip';
-      return post(this.fetch, this.o.host + path, { body: (zipped ?? body) as BodyInit, headers }, this.o.requestTimeoutMs);
+      return this.quietly(() => post(this.fetch, this.o.host + path, { body: (zipped ?? body) as BodyInit, headers }, this.o.requestTimeoutMs));
     })();
+  }
+
+  private quietly<T>(fn: () => T): T {
+    return this.als ? this.als.run(this.sending, fn) : fn();
+  }
+
+  override close(timeoutMs?: unknown): Promise<boolean> {
+    for (const beat of [...this.beats.values()]) beat.stop();
+    return super.close(timeoutMs);
+  }
+
+  /**
+   * The headers an error's request carries (spec section 19.4): the seven safe ones and `requestHeaders`, or all of them
+   * with `sendDefaultPii`. A secret's name gives `[Filtered]`, an address needs `sendDefaultPii`, and `referer` is reduced.
+   */
+  headers(all: Iterable<[string, unknown]>): Props {
+    const out: Props = {};
+    const pii = this.o.sendDefaultPii === true;
+    const named = (this.o['requestHeaders'] as unknown[]).map((h) => str(h).toLowerCase());
+    for (const [name, v] of all) {
+      const n = name.toLowerCase();
+      if (v === undefined || v === null || !(pii || SAFE_HEADERS.includes(n) || (named.includes(n) && !IP_HEADER.test(n)))) continue;
+      const s = Array.isArray(v) ? v.join(', ') : str(v);
+      out[name] = SECRET_HEADER.test(n) || sensitive(name, this.redact) ? FILTERED : n === 'referer' ? reduceUrl(s) : s;
+    }
+    return out;
   }
 
   /** Runs `fn` in `scope` (a copy of the current one by default): what it sets stays inside. */
@@ -236,24 +334,38 @@ export class ServerClient extends Core {
     s.props = {};
   }
 
-  log_(level: LogLevel, message: unknown, attributes?: unknown): void {
+  /** One log record. `level` is the source's own name for it, and `severity` its OpenTelemetry number when the name does not say. */
+  log_(level: string, message: unknown, attributes?: unknown, severity = NAMED[level] ?? SEVERITY.info): void {
     this.guard('logger', () => {
       const d = this.d;
-      if (!d || !this.o.logs) return;
       const scope = this.scope();
-      const a: Props = isObj(attributes) ? { ...attributes } : {};
-      const exception = a['exception'];
+      if (!d || !this.o.logs || severity < this.floor || this.log.busy || scope === this.sending) return;
+      const rate = Number(this.o['maxLogsPerSecond']);
+      if (rate > 0) {
+        const t = mono();
+        const left = Math.min(rate * 10, this.logTokens[0] + ((t - this.logTokens[1]) * rate) / 1000);
+        this.logTokens = [Math.max(0, left - 1), t];
+        if (left < 1) {
+          this.log.warn(`more than ${rate} log lines a second: the newest are dropped (maxLogsPerSecond)`, 'log valve');
+          return d.count('ratelimit', 'log');
+        }
+      }
+      const map = isObj(message) && !(message instanceof Error);
+      const a: Props = { ...(map ? (message as Props) : {}), ...(isObj(attributes) ? attributes : {}) };
+      const exception = message instanceof Error ? message : a['exception'];
       delete a['exception'];
-      if (exception instanceof Error && SEVERITY[level] >= 17) capture(this, exception, { mechanism: 'logger', handled: true, level: level === 'fatal' ? 'fatal' : 'error' });
-      if (exception instanceof Error) Object.assign(a, { 'exception.type': exception.name, 'exception.message': exception.message, 'exception.stacktrace': exception.stack && cut(exception.stack, 16_384) });
+      if (exception instanceof Error && severity >= SEVERITY.error) capture(this, exception, { mechanism: 'logger', handled: true, level: severity >= SEVERITY.fatal ? 'fatal' : 'error' });
+      const shaped = this.attributes(a, scope);
+      if (exception instanceof Error) Object.assign(shaped, { 'exception.type': exception.name, 'exception.message': exception.message, 'exception.stacktrace': exception.stack });
+      const body = message instanceof Error ? `${message.name}: ${message.message}` : map ? (JSON.stringify(this.clean(message, 120)) ?? '') : str(message);
       const t = now();
       const record: Props = {
         timeUnixNano: nanos(t),
         observedTimeUnixNano: nanos(t),
-        severityNumber: SEVERITY[level],
-        severityText: level,
-        body: { stringValue: cut(str(message), 32_768) },
-        attributes: attrs(this.attributes(a, scope)),
+        severityNumber: severity,
+        severityText: level.toLowerCase(),
+        body: { stringValue: cut(body, OTLP_BODY + SLACK) },
+        attributes: attrs(shaped),
         traceId: scope.trace.t,
         spanId: scope.trace.s,
       };
@@ -262,26 +374,40 @@ export class ServerClient extends Core {
   }
 
   /**
-   * An OpenTelemetry span or log exporter whose records' attributes go through `redactedKeys`, their own
-   * user, device and session ids kept. Records are copied, never changed.
+   * An OpenTelemetry span or log exporter whose records pass redaction first: attributes under `redactedKeys`
+   * (their own user, device and session ids kept) and every string value, name and body through the value
+   * patterns. Records are copied, never changed.
    */
   redactExporter<E extends Exporter>(exporter: E): Pick<E, keyof Exporter> {
-    const redact = <R extends { attributes?: Props }>(r: R): R => {
+    const own = [...OWN_IDS, 'tasalio.device_id'];
+    const redact = <R extends { attributes?: Props; name?: unknown; body?: unknown }>(r: R): R => {
+      const over: PropertyDescriptorMap = {};
+      for (const k of ['name', 'body'] as const) {
+        const v = r[k];
+        if (typeof v === 'string' && redactText(v, this.secrets) !== v) over[k] = { value: redactText(v, this.secrets), enumerable: true };
+      }
       const a = r.attributes;
-      if (!a || !Object.keys(a).some((k) => !OWN_IDS.includes(k) && sensitive(k, this.redact))) return r;
-      const attributes = Object.fromEntries(Object.entries(a).map(([k, v]) => [k, !OWN_IDS.includes(k) && sensitive(k, this.redact) ? FILTERED : v]));
+      if (a) {
+        const attributes: Props = {};
+        let changed = false;
+        for (const [k, v] of Object.entries(a)) {
+          attributes[k] = own.includes(k) ? v : sensitive(k, this.redact) ? FILTERED : typeof v === 'string' ? redactText(v, this.secrets) : v;
+          changed ||= attributes[k] !== v;
+        }
+        if (changed) over['attributes'] = { value: attributes, enumerable: true };
+      }
       // The record's own methods and getters still answer, through the original.
-      return Object.create(r, { attributes: { value: attributes, enumerable: true } }) as R;
+      return Object.keys(over).length ? (Object.create(r, over) as R) : r;
     };
     const wrapped: Exporter = { export: (records, done) => exporter.export(records.map(redact), done), shutdown: () => exporter.shutdown(), forceFlush: async () => exporter.forceFlush?.() };
     return wrapped as Pick<E, keyof Exporter>;
   }
 
-  /** Attributes through `redactedKeys`, except the ids that link the record to its user, device and session. */
+  /** Attributes bounded for OTLP, with the ids that link the record to its user, device and session as they are. */
   private attributes(a: Props, scope: Scope): Props {
     const own: Props = { 'user.id': scope.user, 'device.id': scope.device, 'tasalio.device_id': scope.device, 'session.id': scope.session };
     for (const k of Object.keys(own)) own[k] ??= typeof a[k] === 'string' ? a[k] : undefined;
-    return { ...this.clean(a, 120), ...own };
+    return { ...clean(a, { redact: this.redact, keys: 120, string: OTLP_LONG_VALUE + SLACK }), ...own };
   }
 
   /** Runs `fn` inside a span that is a child of the current one; returns what `fn` returns. */
@@ -334,7 +460,7 @@ export class ServerClient extends Core {
    * Runs one incoming request in its own scope, with a SERVER span named by its route. `finish`
    * reports the status once the response is done; a 5xx marks the span as an error.
    */
-  request<T>(req: { method: string; url: string; headers: (name: string) => unknown }, fn: (finish: (status: number, route?: string) => void) => T): T {
+  request<T>(req: { method: string; url: string; headers: (name: string) => unknown; all?: () => Iterable<[string, unknown]> }, fn: (finish: (status: number, route?: string) => void) => T): T {
     const path = (() => {
       try {
         return new URL(req.url, 'http://x').pathname;
@@ -342,9 +468,13 @@ export class ServerClient extends Core {
         return '/';
       }
     })();
-    const scope = this.adopt(this.fresh(), req.headers, { method: req.method, url: path });
+    const request: Props = { method: req.method, url: path };
+    const all = req.all;
+    // Read when an error copies the request, so a request that fails nowhere pays nothing for its headers.
+    if (all) Object.defineProperty(request, 'headers', { enumerable: true, get: () => this.guard('headers', () => this.headers(all())) });
+    const scope = this.adopt(this.fresh(), req.headers, request);
     const live: Live = { trace: scope.trace, name: '', kind: 2, start: now(), attributes: {} };
-    let done = this.guard('ignorePath', () => this.ignorePath?.(path)) === true;
+    let done = this.guard('ignorePath', () => this.ignorePath?.(path)) === true || BOT.test(str(req.headers('user-agent') ?? ''));
     const finish = (status: number, route?: string) => {
       if (done) return;
       done = true;
@@ -387,41 +517,135 @@ export class ServerClient extends Core {
   }
 
   /**
-   * Queues a heartbeat ping (api.md section 18.2), sent once and in order after those before it; `flush` and
-   * `close` cover it. Never throws; settles `true` once ingest took it.
+   * One check-in by the heartbeat's handle, or a ping when `handle` is a 32-hex token (api.md section 18.2). Sent in
+   * the background, in order after those before it; `flush` and `close` cover it. Never throws; settles `true` once
+   * ingest took it.
    */
-  checkIn(token: string, status: 'start' | 'ok' | 'fail' | number = 'ok', options: { runId?: string; body?: string } = {}): Promise<boolean> {
-    const p = this.pings.then(() => this.ping(token, status, options)).catch(() => false);
+  checkIn(handle: string, status: 'start' | 'ok' | 'fail' | number = 'ok', options: CheckInOptions = {}): Promise<boolean> {
+    const job = this.guard('checkIn', () => this.ping(handle, status, isObj(options) ? options : {}));
+    if (!job) return Promise.resolve(false);
+    if (this.waiting >= 100) {
+      this.log.warn('more than 100 check-ins waiting: the newest was dropped', 'checkIn full');
+      return Promise.resolve(false);
+    }
+    this.waiting++;
+    const p = this.pings.then(job).catch(() => false).finally(() => this.waiting--);
     this.pings = p;
     return p;
   }
 
-  private ping(token: string, status: 'start' | 'ok' | 'fail' | number, options: { runId?: string; body?: string }): Promise<boolean> {
-    return this.guard('checkIn', async () => {
-      if (!this.o.enabled || typeof token !== 'string' || !token) return false;
-      const code = typeof status === 'number' && Number.isInteger(status) && status >= 0 && status <= 255;
-      // An exit code that is no exit code (-1, NaN, a signal's null) is a failure, never a success.
-      const signal = status === 'ok' ? '' : `/${code || status === 'start' ? status : 'fail'}`;
-      const url = `${this.o.host}/v1/check-ins/${encodeURIComponent(token)}${signal}${options.runId ? `?rid=${encodeURIComponent(options.runId)}` : ''}`;
-      const reply = await post(this.fetch, url, { body: options.body?.slice(0, 10_000) ?? '', headers: { 'Content-Type': 'text/plain', 'User-Agent': `${this.lib}/${this.version}` } }, this.o.requestTimeoutMs);
-      if (reply.status >= 200 && reply.status < 300) return true;
-      this.log.warn(`heartbeat ping for ${token.slice(0, 6)}… answered ${reply.status || 'nothing'}`, 'checkIn');
-      return false;
-    }) ?? Promise.resolve(false);
+  /** Builds the request now, with the scope's trace, and returns what sends it. */
+  private ping(handle: string, status: 'start' | 'ok' | 'fail' | number, o: CheckInOptions & { body?: string }): (() => Promise<boolean>) | undefined {
+    if (!this.d || this.closed || !this.beating) return undefined;
+    if (typeof handle !== 'string' || !handle) return void this.log.warn('checkIn needs a handle');
+    const token = TOKEN.test(handle);
+    if (!token && !/_sk_/.test(this.o.key)) return void this.log.warn('a check-in by handle needs the secret key (tsl_sk_): not sent', 'checkIn key');
+    // An exit code that is no exit code (-1, 256, 1.5, a signal's null) is a failure, never a success.
+    const code = typeof status === 'number' && Number.isInteger(status) && status > 0 && status <= 255 ? status : undefined;
+    const state = status === 'start' ? 'start' : status === 'ok' || status === 0 ? 'ok' : 'fail';
+    const said = o.output ?? o.body;
+    const output = typeof said === 'string' ? tail(redactText(tail(said, 10_000 + SLACK), this.secrets), 10_000) : undefined;
+    const agent = { 'User-Agent': `${this.lib}/${this.version}` };
+    if (token) {
+      const signal = state === 'ok' ? '' : `/${code ?? state}`;
+      const url = `${this.o.host}/v1/check-ins/${handle}${signal}${o.runId ? `?rid=${encodeURIComponent(o.runId)}` : ''}`;
+      return () => this.deliver(handle, `${handle.slice(0, 6)}…`, url, { body: output ?? '', headers: { 'Content-Type': 'text/plain', ...agent } });
+    }
+    const scope = this.scope();
+    const body = JSON.stringify({
+      handle,
+      status: state,
+      runId: o.runId,
+      durationMs: typeof o.durationMs === 'number' && o.durationMs >= 0 ? Math.round(o.durationMs) : undefined,
+      exitCode: code,
+      output,
+      environment: this.o.environment,
+      release: this.o.release || undefined,
+      traceId: scope.trace.t,
+      spanId: scope.trace.s,
+      eventId: o.eventId || undefined,
+      monitor: isObj(o.monitor) ? o.monitor : undefined,
+    });
+    return () => this.deliver(handle, handle, `${this.o.host}/v1/check-ins`, { body, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.o.key}`, ...agent } });
   }
 
-  /** `start`, then `ok` or `fail` with the error's message; returns what `fn` returns and throws what it throws. */
-  async withHeartbeat<T>(token: string, fn: () => T | Promise<T>): Promise<T> {
-    const runId = hex(8);
-    void this.checkIn(token, 'start', { runId });
-    try {
-      const out = await fn();
-      void this.checkIn(token, 'ok', { runId });
-      return out;
-    } catch (error) {
-      void this.checkIn(token, 'fail', { runId, body: error instanceof Error ? `${error.name}: ${error.message}\n${error.stack ?? ''}` : str(error) });
-      throw error;
+  /** Up to 3 attempts, 1 s then 2 s apart, before the next ping goes: a start never lands after its finish. */
+  private async deliver(handle: string, name: string, url: string, init: { body: string; headers: Record<string, string> }): Promise<boolean> {
+    for (let attempt = 0; !this.gone.has(handle); attempt++) {
+      const reply = await this.quietly(() => post(this.fetch, url, init, this.o.requestTimeoutMs));
+      const status = reply.status;
+      if (status >= 200 && status < 300) {
+        const why = isObj(reply.body) ? reply.body['config_refused'] : undefined;
+        if (why && !this.refused.has(handle)) {
+          this.refused.add(handle);
+          this.log.warn(`heartbeat ${name}: its monitor config was refused (${str(why)}); the check-in counted`);
+        }
+        return true;
+      }
+      const said = isObj(reply.body) ? str(reply.body['message'] ?? reply.body['error'] ?? '') : '';
+      if (status === 404) {
+        this.gone.add(handle);
+        this.log.error(`no heartbeat ${name}: nothing more is sent for it from this process. Create it, or pass a monitor config`);
+      } else if (status === 0 || status === 408 || status >= 500) {
+        if (attempt < 2) {
+          await sleep(1000 << attempt);
+          continue;
+        }
+        this.log.warn(`check-in for ${name} not sent after 3 attempts (${status || 'no answer'})`, 'checkIn');
+      } else if (status === 429) this.log.warn(`check-in for ${name} refused: more than 60 a minute`, 'checkIn 429');
+      else this.log.error(`check-in for ${name} refused (${status}${said ? ` ${said}` : ''})`, `checkIn ${status}`);
+      return false;
     }
+    return false;
+  }
+
+  /**
+   * `start`, then `ok`, or `fail` with the error's type and message; `fn` runs as its own unit of work. Returns what
+   * `fn` returns and throws what it throws, reported once with the heartbeat's handle and run.
+   */
+  withHeartbeat<T>(handle: string, fn: () => T | Promise<T>, options: { monitor?: MonitorConfig } = {}): Promise<T> {
+    const runId = uuid();
+    const started = mono();
+    return this.withScope(async () => {
+      void this.checkIn(handle, 'start', { runId, monitor: options?.monitor });
+      try {
+        const out = await fn();
+        void this.checkIn(handle, 'ok', { runId, durationMs: mono() - started });
+        return out;
+      } catch (error) {
+        const tags = { ...(TOKEN.test(str(handle)) ? {} : { 'heartbeat.handle': handle }), 'heartbeat.run_id': runId };
+        const eventId = capture(this, error, { handled: false, mechanism: 'job', tags });
+        void this.checkIn(handle, 'fail', { runId, durationMs: mono() - started, eventId, output: error instanceof Error ? `${error.name}: ${error.message}` : str(error) });
+        throw error;
+      }
+    }, this.fresh());
+  }
+
+  /**
+   * For a worker that runs for good: `ok` now and every `intervalMs` (60 s, at least 30 s), on a timer that never keeps
+   * the process alive. A second call with the same handle returns the same heartbeat.
+   */
+  startHeartbeat(handle: string, options: { intervalMs?: number; monitor?: MonitorConfig } = {}): Heartbeat {
+    const had = this.beats.get(handle);
+    if (had) return had;
+    let ticked: boolean | undefined;
+    void this.checkIn(handle, 'ok', { monitor: options?.monitor });
+    const every = Math.max(30_000, Number(options?.intervalMs) || 60_000);
+    const t = setInterval(() => {
+      if (ticked === false) return;
+      if (ticked) ticked = false;
+      void this.checkIn(handle, 'ok');
+    }, every);
+    (t as { unref?: () => void }).unref?.();
+    const beat: Heartbeat = {
+      tick: () => void (ticked = true),
+      stop: () => {
+        clearInterval(t);
+        this.beats.delete(handle);
+      },
+    };
+    this.beats.set(handle, beat);
+    return beat;
   }
 }
 
@@ -481,13 +705,16 @@ export function api(get: () => ServerClient | undefined) {
       const c = get();
       return c ? c.startSpan(name, fn, options) : fn();
     },
-    logger: Object.fromEntries((Object.keys(SEVERITY) as LogLevel[]).map((l) => [l, (message: string, attributes?: Record<string, unknown>) => call((c) => c.log_(l, message, attributes), undefined)])) as Record<LogLevel, (message: string, attributes?: Record<string, unknown>) => void>,
-    checkIn: (token: string, status?: 'start' | 'ok' | 'fail' | number, options?: { runId?: string }) => call((c) => c.checkIn(token, status, options), Promise.resolve(false)),
-    withHeartbeat: <T>(token: string, fn: () => T | Promise<T>): Promise<T> => {
+    /** A message, a map of attributes, or an error; then attributes. */
+    logger: Object.fromEntries((Object.keys(SEVERITY) as LogLevel[]).map((l) => [l, (message: unknown, attributes?: Record<string, unknown>) => call((c) => c.log_(l, message, attributes), undefined)])) as Record<LogLevel, (message: string | Record<string, unknown> | Error, attributes?: Record<string, unknown>) => void>,
+    /** One check-in by a heartbeat's handle (or its 32-hex token): `start`, `ok`, `fail` or an exit code. */
+    checkIn: (handle: string, status?: 'start' | 'ok' | 'fail' | number, options?: CheckInOptions) => call((c) => c.checkIn(handle, status, options), Promise.resolve(false)),
+    withHeartbeat: <T>(handle: string, fn: () => T | Promise<T>, options?: { monitor?: MonitorConfig }): Promise<T> => {
       if (!callable(fn, 'withHeartbeat')) return Promise.resolve(undefined as T);
       const c = get();
-      return c ? c.withHeartbeat(token, fn) : Promise.resolve(fn());
+      return c ? c.withHeartbeat(handle, fn, options) : Promise.resolve(fn());
     },
+    startHeartbeat: (handle: string, options?: { intervalMs?: number; monitor?: MonitorConfig }): Heartbeat => call((c) => c.startHeartbeat(handle, options), { tick() {}, stop() {} }),
     flush: (timeoutMs?: number) => call((c) => c.flush(timeoutMs), Promise.resolve(true)),
     close: (timeoutMs?: number) => call((c) => c.close(timeoutMs), Promise.resolve(true)),
     getClient: get,
@@ -543,7 +770,7 @@ export function wrapFetch<H extends Handler>(client: (rest: unknown[]) => Server
     if (!c?.d || c.als?.getStore()) return handler(request, ...rest);
     const config = c.configure();
     if (config) waitUntil(rest)?.(config);
-    return c.request({ method: request.method, url: request.url, headers: (n) => request.headers.get(n) }, async (finish) => {
+    return c.request({ method: request.method, url: request.url, headers: (n) => request.headers.get(n), all: () => request.headers as unknown as Iterable<[string, unknown]> }, async (finish) => {
       let res: Response;
       try {
         res = await handler(request, ...rest);

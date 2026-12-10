@@ -104,6 +104,31 @@ w.on('exit', (code) => console.log('worker exit', code));`;
   expect(ours.out.match(/worker exit \d+/)?.[0]).toBe(plain.out.match(/worker exit \d+/)?.[0]);
 });
 
+describe('signals (spec section 16.3)', () => {
+  const body = (extra = '') => `${extra}\nsdk.track('queued', {}, { userId: 'u1' });\nprocess.kill(process.pid, 'SIGINT');\nsetTimeout(() => console.log('still alive'), 1500);`;
+
+  it('SIGINT flushes the queue, then ends the process as it would have without us', async () => {
+    got.length = 0;
+    const [plain, ours] = await Promise.all([run(body(), { sdk: false }), run(body())]);
+    expect([ours.code, ours.out.includes('still alive')]).toEqual([plain.code, false]);
+    expect(got).toContain('/v1/batch');
+  });
+
+  it('with a listener of the app\'s own the queue is flushed and the app decides', async () => {
+    got.length = 0;
+    const r = await run(body(`process.on('SIGINT', () => console.log('app handles it'));`));
+    expect([r.code, r.out.includes('app handles it'), r.out.includes('still alive')]).toEqual([0, true, true]);
+    expect(got).toContain('/v1/batch');
+  });
+
+  it('handleSignals: false installs nothing: the signal ends the process with the queue unsent', async () => {
+    got.length = 0;
+    const r = await run(body(), { options: 'handleSignals: false' });
+    expect(r.out).not.toContain('still alive');
+    expect(got).not.toContain('/v1/batch');
+  });
+});
+
 describe('an awaited close() at the end of an ESM script', () => {
   for (const [name, at] of [
     ['refused', 'http://127.0.0.1:9'],
