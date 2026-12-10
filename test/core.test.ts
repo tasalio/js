@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Core } from '../packages/core/src/client';
+import { Core, traits as sendTraits } from '../packages/core/src/client';
 import { decide, held, retryAfter } from '../packages/core/src/decide';
 import { Dispatcher, type DispatcherOptions, type Reply, type Send } from '../packages/core/src/dispatcher';
 import { Log } from '../packages/core/src/log';
-import { installNoise, parseStack, type Exception } from '../packages/core/src/errors';
+import { capture, installNoise, parseStack, type Exception } from '../packages/core/src/errors';
 import * as L from '../packages/core/src/limits';
 import { newScope, newTrace } from '../packages/core/src/scope';
 import { sample } from '../packages/core/src/trace';
@@ -288,4 +288,18 @@ it('normalising reads own data properties only: no getter and no proxy get trap 
   };
   expect(clean(input, { redact: [] })).toEqual({ a: { y: 2, x: '[Getter]' }, p: { k: 1 } });
   expect(calls).toBe(0);
+});
+
+it('traits and per-call tags go through redactedKeys like every other surface', async () => {
+  const c = new TestClient({ redactedKeys: ['internal_code'] });
+  try {
+    sendTraits(c, 'u1', { $set: { api_token: 't', internal_code: 'c', plan: 'pro' }, $set_once: { password: 'p' } });
+    capture(c, new Error('x'), { tags: { auth_token: 'a', internal_code: 'c', region: 'eu' } });
+    const queued = (path: string) => JSON.parse(c.d!.routes.find((r) => r.path === path)!.q[0]!.s);
+    const identify = queued('/v1/batch');
+    expect([identify.$set, identify.$set_once]).toEqual([{ api_token: '[Filtered]', internal_code: '[Filtered]', plan: 'pro' }, { password: '[Filtered]' }]);
+    expect(queued('/v1/errors').tags).toEqual({ auth_token: '[Filtered]', internal_code: '[Filtered]', region: 'eu' });
+  } finally {
+    await c.close(0);
+  }
 });

@@ -1,6 +1,6 @@
 import type { CallOptions, Core } from './client';
 import { BROWSER_NOISE, DENY_MESSAGES, MAX_EXCEPTIONS, MAX_FRAME_STRING, MAX_FRAMES, MAX_MESSAGE, MAX_STACK_RAW, MAX_TYPE, NON_APP_SCHEMES } from './limits';
-import { reducePath, tagValue } from './normalize';
+import { FILTERED, reducePath, sensitive, tagValue } from './normalize';
 import { matches } from './options';
 import { cut, iso, isObj, now, str, uuid, type Props } from './util';
 
@@ -179,7 +179,7 @@ export function capture(c: Core, error: unknown, hint: Hint = {}, message?: stri
       if (c.recent.has(shape)) return d.count('deduplicated', 'error'), '';
       c.recent.set(shape, t);
       const tags = { ...scope.tags };
-      if (isObj(h.tags)) for (const [k, v] of Object.entries(h.tags)) if (tagValue(v) !== undefined) tags[k.slice(0, 32)] = tagValue(v)!;
+      if (isObj(h.tags)) for (const [k, v] of Object.entries(h.tags)) if (tagValue(v) !== undefined) tags[k.slice(0, 32)] = sensitive(k, c.redact) ? FILTERED : tagValue(v)!;
       const mechanism = { type: typeof h.mechanism === 'string' ? h.mechanism : 'manual', handled: h.handled !== false, synthetic };
       const level = typeof h.level === 'string' && LEVELS.includes(h.level) ? h.level : 'error';
       const record: Props = {

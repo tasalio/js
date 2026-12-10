@@ -1,7 +1,7 @@
 import { Dispatcher, type Category, type Reply } from './dispatcher';
 import { MAX_PROPS } from './limits';
 import { Log } from './log';
-import { clean } from './normalize';
+import { clean, FILTERED, sensitive } from './normalize';
 import { COMMON, patterns, resolve, type CommonOptions, type Integration, type Pattern } from './options';
 import type { Scope } from './scope';
 import { describeDrop, parseTraits, validId } from './traits';
@@ -294,6 +294,7 @@ export function traits(c: Core, user: string | undefined, ops: { $set?: unknown;
   const d = c.d;
   if (!d) return;
   const parsed = parseTraits(ops);
+  for (const m of [parsed.set, parsed.setOnce]) for (const k of Object.keys(m)) if (sensitive(k, c.redact)) m[k] = FILTERED;
   for (const drop of parsed.drops) c.log.warn(describeDrop(drop), `trait ${drop.code}`);
   const nulls = [ops.$set, ops.$set_once].flatMap((m) => (isObj(m) ? Object.keys(m).filter((k) => m[k] === null) : []));
   if (nulls.length) c.log.warn(`null traits refused (${nulls}); use unsetTraits`);
