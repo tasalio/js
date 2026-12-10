@@ -55,6 +55,10 @@ const selectors = (...parts: unknown[]): { ok: string; bad: string[] } => {
 };
 
 const PAGE = globalThis as { __tasalio_recording__?: boolean };
+/** The session in which this tab was last clicked or typed in. */
+const ACTIVE = 'tsl_replay_active';
+/** A click or key press, from the page's start: the browser keeps that whether or not the recorder had loaded. */
+const activated = () => navigator.userActivation?.hasBeenActive === true;
 
 /**
  * Session replay (spec section 12). The recorder, with rrweb, loads only once a session will be recorded.
@@ -101,23 +105,31 @@ export const replay = (options: ReplayOptions = {}): Integration => ({
       if (!sampled && !buffered && !sessionStorage.getItem('tsl_replay')) return;
       const { record } = await import('./recorder');
       if (ended || stop) return;
+      // Someone who clicked before the recorder loaded, here or on a page of the session it never reached, is there (spec section 12).
+      const present = activated() || sessionStorage.getItem(ACTIVE) === session;
       // Two recorders patch the same browser APIs and each records the other's work (spec section 12).
       if (PAGE.__tasalio_recording__) return c.log.warn('replay is off: another session recorder is already running on this page');
       PAGE.__tasalio_recording__ = true;
       // Once the session rotates or resets, the next one is sampled afresh.
-      const end = c.guard('replay', () => record(c, settings, sampled, () => (release(), start())));
+      const end = c.guard('replay', () => record(c, settings, sampled, present, () => (release(), start())));
       if (end) stop = () => (end(), release());
       else release();
     };
     const start = () => void begin().catch((e) => c.log.debug(`replay did not start: ${String(e)}`));
-    const off = c.on('consent', (v) => {
-      if (v === 'granted') return start();
-      stop?.();
-    });
+    const offs = [
+      c.on('consent', (v) => {
+        if (v === 'granted') return start();
+        stop?.();
+      }),
+      c.on('hide', () => {
+        const session = c.actor().session_id;
+        if (session && activated()) sessionStorage.setItem(ACTIVE, session);
+      }),
+    ];
     start();
     return () => {
       ended = true;
-      off();
+      offs.forEach((off) => off());
       stop?.();
     };
   }) as Integration['setup'],

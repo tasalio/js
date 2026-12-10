@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { userEvent } from 'vitest/browser';
 import { nativeFetch } from '../packages/core/src/patch';
 import * as sdk from '../packages/browser/src/index';
 import { replay } from '../packages/browser/src/replay';
@@ -690,4 +691,45 @@ describe('what capture costs the page (spec section 27)', () => {
     expect(Number(queue[0]!.split(' ')[2])).toBeLessThan(1024);
     expect(calls.filter((c) => c.startsWith('read tsl_q_'))).toEqual([]);
   });
+});
+
+it('someone who clicked on a page left before the recorder loaded is there on the next: segment 0 goes without a second click', async () => {
+  const activation = vi.spyOn(Navigator.prototype, 'userActivation', 'get');
+  try {
+    activation.mockReturnValue({ hasBeenActive: true, isActive: false });
+    const ingest = new Ingest();
+    let answer!: () => void;
+    const config = new Promise<void>((r) => (answer = r));
+    const transport = async (url: string, init: RequestInit) => (url.includes('/v1/config') && (await config), ingest.transport(url, init));
+    const first = start({ transport, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+    dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+    await first.c.close(0);
+    answer();
+    delete (globalThis as { __tasalio__?: unknown }).__tasalio__;
+
+    // The next page is a new document, which nobody has clicked in yet.
+    activation.mockReturnValue({ hasBeenActive: false, isActive: false });
+    const second = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+    await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
+    await sdk.flush();
+    expect(segments(second.ingest).map((s) => s['seq'])).toEqual([0]);
+  } finally {
+    activation.mockRestore();
+  }
+});
+
+// Last in the file: the click's activation lasts as long as the document.
+it('someone who clicked while the recorder loaded is there: segment 0 goes without a second click', async () => {
+  document.body.innerHTML = '<button>buy</button>';
+  const ingest = new Ingest();
+  let answer!: () => void;
+  const config = new Promise<void>((r) => (answer = r));
+  const transport = async (url: string, init: RequestInit) => (url.includes('/v1/config') && (await config), ingest.transport(url, init));
+  start({ transport, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+  await userEvent.click(document.querySelector('button')!);
+  answer();
+  await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
+  await sdk.flush();
+  expect(segments(ingest).map((s) => s['seq'])).toEqual([0]);
+  document.body.innerHTML = '';
 });

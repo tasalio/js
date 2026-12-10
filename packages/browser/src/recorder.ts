@@ -92,7 +92,7 @@ const markNatives = () => {
 };
 
 /** Records with rrweb and sends a segment every 5 seconds or at 1 MiB (api.md section 19). Returns the stop. */
-export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, ended: () => void): () => void {
+export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, present: boolean, ended: () => void): () => void {
   let who = c.actor();
   const session = who.session_id!;
   const saved = ss.get(STATE);
@@ -115,7 +115,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, en
   /** Input the session has been told about, so only a person's activity keeps it alive. */
   let touched = 0;
   let seen = Date.now();
-  let interacted = resumed && (seq > 0 || saved['i'] === true);
+  let interacted = present || (resumed && (seq > 0 || saved['i'] === true));
   let consoleLines = 0;
   let floods: number[] = [];
   let lastFull = 0;
