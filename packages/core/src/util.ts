@@ -25,8 +25,12 @@ export function attempt<T>(fn: () => T, fallback: T): T {
   }
 }
 
+/** One byte a character and nothing to repair: nearly every string, and the engine checks it far faster than a loop here. */
+const ASCII = /^[\x00-\x7f]*$/;
+
 /** Cuts to at most `max` UTF-8 bytes on a character boundary and replaces lone surrogates, which PHP's JSON parser refuses. */
 export function cut(s: string, max: number): string {
+  if (ASCII.test(s)) return s.length > max ? s.slice(0, max) : s;
   let out = '';
   let bytes = 0;
   let start = 0;
@@ -65,6 +69,7 @@ export function tail(s: string, max: number): string {
 }
 
 export function bytes(s: string): number {
+  if (ASCII.test(s)) return s.length;
   let n = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
@@ -73,11 +78,17 @@ export function bytes(s: string): number {
   return n;
 }
 
+let pool = new Uint8Array(0);
+let used = 0;
+/** Random bytes for ids, drawn 1 KiB at a time: one call into the platform per id costs more than the id. */
 function random(n: number): Uint8Array {
-  const out = new Uint8Array(n);
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(out);
-  else for (let i = 0; i < n; i++) out[i] = (Math.random() * 256) | 0;
-  return out;
+  if (used + n > pool.length) {
+    pool = new Uint8Array(Math.max(n, 1024));
+    used = 0;
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(pool);
+    else for (let i = 0; i < pool.length; i++) pool[i] = (Math.random() * 256) | 0;
+  }
+  return pool.subarray(used, (used += n));
 }
 
 export function hex(n: number): string {
@@ -94,7 +105,8 @@ export function uuid(): string {
 /** FNV-1a, 32-bit, over UTF-8 bytes, as a number in [0, 1] (spec section 18). */
 export function fnv(unit: string): number {
   let h = 0x811c9dc5;
-  for (const b of new TextEncoder().encode(unit)) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  const b = ASCII.test(unit) ? undefined : new TextEncoder().encode(unit);
+  for (let i = 0; i < (b ?? unit).length; i++) h = Math.imul(h ^ (b ? b[i]! : unit.charCodeAt(i)), 0x01000193) >>> 0;
   return h / 0xffffffff;
 }
 

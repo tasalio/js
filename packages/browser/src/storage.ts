@@ -43,9 +43,21 @@ function local(): Store | null {
   }
 }
 
+let jar: string | undefined;
+let held = 0;
+/** Cookie reads inside `fn` share one read of `document.cookie`: each is a round trip to another process. */
+export function batch<T>(fn: () => T): T {
+  held++;
+  try {
+    return fn();
+  } finally {
+    if (!--held) jar = undefined;
+  }
+}
+
 export function readCookie(name: string): string | null {
   try {
-    for (const part of document.cookie.split(';')) {
+    for (const part of (held ? (jar ??= document.cookie) : document.cookie).split(';')) {
       const i = part.indexOf('=');
       if (part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim()) || null;
     }
@@ -57,6 +69,7 @@ export function readCookie(name: string): string | null {
 
 function writeCookie(name: string, value: string, maxAge: number, domain: string): void {
   try {
+    jar = undefined;
     document.cookie = `${name}=${encodeURIComponent(value)}; Max-Age=${maxAge}; Path=/; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}${domain ? `; Domain=${domain}` : ''}`;
   } catch {
     // cookies disabled
@@ -80,10 +93,8 @@ function registrableDomain(): string {
 }
 
 function cookies(crossSubdomain: boolean): Store | null {
+  if (!navigator.cookieEnabled) return null;
   const domain = crossSubdomain ? registrableDomain() : '';
-  writeCookie('tsl_probe', '1', 5, domain);
-  if (readCookie('tsl_probe') !== '1') return null;
-  writeCookie('tsl_probe', '', 0, domain);
   return { get: readCookie, set: (k, v) => writeCookie(k, v, 31_536_000, domain), del: (k) => writeCookie(k, '', 0, domain) };
 }
 

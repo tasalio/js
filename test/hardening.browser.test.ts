@@ -632,3 +632,60 @@ it('someone who touched the first page of a recording is still there on the next
   expect(replays(second.ingest).length).toBeGreaterThan(0);
   document.body.innerHTML = '';
 });
+
+describe('what capture costs the page (spec section 27)', () => {
+  /** Every read and write of a cookie, localStorage and sessionStorage while `fn` runs. */
+  const storage = async (fn: () => unknown) => {
+    const calls: string[] = [];
+    const cookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie')!;
+    Object.defineProperty(document, 'cookie', { configurable: true, get: () => (calls.push('read cookie'), cookie.get!.call(document)), set: (v: string) => (calls.push(`write cookie ${v.split('=')[0]}`), cookie.set!.call(document, v)) });
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, k: string) {
+      calls.push(`read ${k}`);
+      return original.get.call(this, k);
+    });
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      calls.push(`write ${k} ${v.length}`);
+      original.set.call(this, k, v);
+    });
+    try {
+      await fn();
+    } finally {
+      get.mockRestore();
+      set.mockRestore();
+      delete (document as { cookie?: string }).cookie;
+    }
+    return calls;
+  };
+  const original = { get: Storage.prototype.getItem, set: Storage.prototype.setItem };
+
+  it('a capture call reads no storage and writes none: identity lives in memory', async () => {
+    start();
+    sdk.identify('u1');
+    await tick(1200);
+    const calls = await storage(() => {
+      for (let i = 0; i < 50; i++) sdk.track('tapped', { i });
+      sdk.captureException(new Error('while tapping'));
+      sdk.addBreadcrumb({ message: 'crumb' });
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('starting reads the cookies once and writes no probe', async () => {
+    const calls = await storage(() => void start());
+    expect(calls.filter((c) => c.includes('cookie'))).toEqual(['read cookie']);
+  });
+
+  it('saving the queue writes only the records that are new, never the queue again', async () => {
+    start({ flushIntervalMs: 3_600_000, flushAt: 1000, transport: async () => Promise.reject(new TypeError('offline')) });
+    for (let i = 0; i < 40; i++) sdk.track('before', { pad: 'x'.repeat(200) });
+    await tick(1300);
+    const calls = await storage(async () => {
+      sdk.track('one more');
+      await tick(1300);
+    });
+    const queue = calls.filter((c) => c.startsWith('write tsl_q_'));
+    expect(queue).toHaveLength(1);
+    expect(Number(queue[0]!.split(' ')[2])).toBeLessThan(1024);
+    expect(calls.filter((c) => c.startsWith('read tsl_q_'))).toEqual([]);
+  });
+});

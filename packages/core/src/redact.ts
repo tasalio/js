@@ -116,7 +116,7 @@ export function deep(r: Redactor, v: unknown, limit: number, depth = 0): unknown
 type KV = { key: string; value?: Props };
 
 /** OTLP attributes: a sensitive key's value is filtered, every string passes the value patterns. */
-export function attributes(r: Redactor, list: unknown): unknown {
+function attributes(r: Redactor, list: unknown): unknown {
   if (!Array.isArray(list)) return list;
   return (list as KV[]).map((a) => {
     if (!isObj(a) || typeof a.key !== 'string' || OWN_IDS.includes(a.key)) return a;
@@ -128,12 +128,23 @@ export function attributes(r: Redactor, list: unknown): unknown {
 
 const strings = (r: Redactor, v: unknown, limit: number): unknown => (Array.isArray(v) ? v.map((s) => (typeof s === 'string' ? text(r, s, limit) : s)) : v);
 
+const each = (out: Props, key: string, fn: (v: Props) => Props): void => {
+  if (Array.isArray(out[key])) out[key] = (out[key] as unknown[]).map((v) => (isObj(v) ? fn(v) : v));
+};
+
+/** A log record or a span, which only a server sends: kept apart so a page does not carry it. */
+export function scrubTelemetry(r: Redactor, record: Props): Props {
+  const out = { ...record };
+  if (typeof out['name'] === 'string') out['name'] = text(r, out['name'], OTLP_NAME);
+  if (isObj(out['body'])) out['body'] = typeof out['body']['stringValue'] === 'string' ? { stringValue: text(r, out['body']['stringValue'], OTLP_BODY) } : out['body'];
+  out['attributes'] = attributes(r, out['attributes']);
+  each(out, 'events', (e) => ({ ...e, attributes: attributes(r, e['attributes']) }));
+  return out;
+}
+
 /** Redaction over a whole record, after the before-hook and before the queue (spec section 14). Ids, names, types and frames' files and functions stay. */
 export function scrub(r: Redactor, category: Category, record: Props): Props {
   const out = { ...record };
-  const each = (key: string, fn: (v: Props) => Props): void => {
-    if (Array.isArray(out[key])) out[key] = (out[key] as unknown[]).map((v) => (isObj(v) ? fn(v) : v));
-  };
   const on = (o: Props, key: string, limit: number): void => {
     if (typeof o[key] === 'string') o[key] = text(r, o[key] as string, limit);
   };
@@ -145,7 +156,7 @@ export function scrub(r: Redactor, category: Category, record: Props): Props {
     out['$set_once'] = deep(r, out['$set_once'], MAX_TRAIT_VALUE);
     for (const k of ['$set', '$set_once']) if (out[k] === undefined) delete out[k];
   } else if (category === 'error') {
-    each('exceptions', (e) => {
+    each(out, 'exceptions', (e) => {
       const x = { ...e };
       on(x, 'value', MAX_MESSAGE);
       on(x, 'stack_raw', MAX_STACK_RAW);
@@ -158,7 +169,7 @@ export function scrub(r: Redactor, category: Category, record: Props): Props {
         });
       return x;
     });
-    each('breadcrumbs', (b) => {
+    each(out, 'breadcrumbs', (b) => {
       const x = { ...b };
       on(x, 'message', 1024);
       if (x['data'] !== undefined) x['data'] = deep(r, x['data'], 1024);
@@ -171,11 +182,6 @@ export function scrub(r: Redactor, category: Category, record: Props): Props {
     }
     out['context'] = deep(r, out['context'], MAX_STRING);
     if (out['request'] !== undefined) out['request'] = deep(r, out['request'], OTLP_VALUE);
-  } else {
-    on(out, 'name', OTLP_NAME);
-    if (isObj(out['body'])) out['body'] = typeof out['body']['stringValue'] === 'string' ? { stringValue: text(r, out['body']['stringValue'], OTLP_BODY) } : out['body'];
-    out['attributes'] = attributes(r, out['attributes']);
-    each('events', (e) => ({ ...e, attributes: attributes(r, e['attributes']) }));
   }
   return out;
 }

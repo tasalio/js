@@ -216,7 +216,7 @@ export abstract class Core {
     }
     let s: string;
     try {
-      r = scrub(this, category, r);
+      r = this.scrub(category, r);
       s = JSON.stringify(r);
     } catch (error) {
       this.log.warn(`a record could not be serialised, dropped: ${str(error)}`, 'json');
@@ -229,6 +229,10 @@ export abstract class Core {
   }
 
   /** A client sends at most 10 events and 10 errors a second, in bursts of up to 100, so a runaway loop costs neither the page nor the project. */
+  protected scrub(category: Category, r: Props): Props {
+    return scrub(this, category, r);
+  }
+
   private spend(c: Category): boolean {
     if (!this.client || (c !== 'event' && c !== 'error')) return true;
     const t = mono();

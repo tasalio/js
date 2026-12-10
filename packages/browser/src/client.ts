@@ -7,7 +7,7 @@ import { gzip, post, type Fetch } from '@tasalio/core/http';
 import type { Integration } from '@tasalio/core/options';
 import { nativeFetch } from '@tasalio/core/patch';
 import { attempt, cut, fnv, now, str, timer, uuid, type Props } from '@tasalio/core/util';
-import { decide, peek as stored, stores, type Persistence } from './storage';
+import { batch, decide, peek as stored, stores, type Persistence } from './storage';
 import { VERSION } from './version';
 
 export type { Consent } from '@tasalio/core/device';
@@ -57,6 +57,7 @@ export class BrowserClient extends DeviceClient {
   private dnt = false;
   private saving?: ReturnType<typeof setTimeout>;
   private ignored = false;
+  private zone?: string;
   private bot = false;
   /** The page context as last built, and the address it was built for. */
   private ctx: [href: string, context: Props] = ['', {}];
@@ -77,10 +78,15 @@ export class BrowserClient extends DeviceClient {
     const bots = [...BOTS, ...(Array.isArray(this.o['botUserAgents']) ? (this.o['botUserAgents'] as unknown[]) : [])];
     this.bot = !!this.o['filterBots'] && (!!navigator.webdriver || bots.some((b) => typeof b === 'string' && b !== '' && ua.includes(b.toLowerCase())));
     if (this.bot) this.log.warn('a crawler or an automated browser: no events are sent, errors still are');
-    this.begin(this.dnt ? '0' : stored('tsl_consent'));
-    addEventListener('visibilitychange', () => (document.visibilityState === 'hidden' ? this.hidden() : this.d?.online()));
+    batch(() => {
+      this.begin(this.dnt ? '0' : stored('tsl_consent'));
+      this.ignored = !!stored('tsl_ignore');
+    });
+    // Cookies change without an event: coming back to the page is when another tab may have changed them.
+    addEventListener('visibilitychange', () => (document.visibilityState === 'hidden' ? this.hidden() : (this.stale(), this.d?.online())));
+    addEventListener('focus', () => this.stale());
     addEventListener('pagehide', () => this.hide());
-    addEventListener('pageshow', (e) => e.persisted && (this.mark(), this.props(), this.d?.online()));
+    addEventListener('pageshow', (e) => e.persisted && (this.mark(), this.stale(), this.props(), this.d?.online()));
     addEventListener('storage', (e) => {
       this.stale();
       if (e.key === 'tsl_props' || e.key === null) this.props();
@@ -98,10 +104,11 @@ export class BrowserClient extends DeviceClient {
     return stores(this.o['persistence'] as Persistence, this.o['crossSubdomainCookie'] as boolean);
   }
 
-  sync(): boolean {
-    const read = super.sync();
-    if (read) this.ignored = !!stored('tsl_ignore');
-    return read;
+  sync(): void {
+    batch(() => {
+      super.sync();
+      this.ignored = !!stored('tsl_ignore');
+    });
   }
 
   allowed(kind: 'event' | 'error'): boolean {
@@ -150,7 +157,8 @@ export class BrowserClient extends DeviceClient {
         new URLSearchParams(location.search).forEach((v, k) => {
           if (/^utm_(source|medium|campaign|term|content)$/.test(k)) out[k] = v;
         });
-        out['$timezone'] = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        // Temporal names the zone without building a date formatter, whose first use costs a cold page several milliseconds.
+        out['$timezone'] = this.zone ??= (globalThis as { Temporal?: { Now: { timeZoneId(): string } } }).Temporal?.Now.timeZoneId() ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
       } catch {
         // an unparseable referrer or query, or no Intl, is left out
       }

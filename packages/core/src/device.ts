@@ -5,7 +5,7 @@ import type { CommonOptions } from './options';
 import { newScope, newTrace, type Scope } from './scope';
 import { sample } from './trace';
 import { validId } from './traits';
-import { attempt, isObj, mono, now, uuid, type Props } from './util';
+import { attempt, isObj, mono, now, timer, uuid, type Props } from './util';
 
 export type Consent = 'granted' | 'pending' | 'denied';
 
@@ -45,6 +45,7 @@ export abstract class DeviceClient extends Core {
   /** The stored consent and user as last read, so a change made by another tab shows. */
   was: { consent?: string | null; user?: string | null } = {};
   private synced = -Infinity;
+  private due?: ReturnType<typeof setTimeout>;
   /** Identity as last read from storage: the capture path reads memory only (spec section 27). */
   private did?: string;
   private ses = '';
@@ -160,14 +161,9 @@ export abstract class DeviceClient extends Core {
     }
   }
 
-  /**
-   * Another tab's opt-in, opt-out or logout applies here (spec sections 6.3 and 17). Storage is read at most
-   * once a second, never per record; `stale()` asks for a read before the next one. `true` when it read.
-   */
-  sync(): boolean {
-    const t = mono();
-    if (t - this.synced < 1000) return false;
-    this.synced = t;
+  /** Another tab's opt-in, opt-out or logout applies here (spec sections 6.3 and 17): identity is read from storage again. */
+  sync(): void {
+    this.synced = mono();
     const consent = this.peek('tsl_consent');
     if (consent !== undefined && consent !== this.was.consent) {
       this.was.consent = consent;
@@ -183,16 +179,21 @@ export abstract class DeviceClient extends Core {
       }
     }
     const s = this.s;
-    if (!s) return true;
+    if (!s) return;
     const user = s.data.get('tsl_uid');
     if (user !== this.was.user) this.user = validId((this.was.user = user));
     this.did = validId(s.ids.get('tsl_did')) ?? this.did;
     this.ses = s.ids.get('tsl_ses') ?? this.ses;
-    return true;
   }
 
+  /**
+   * Storage changed or may have: read it now, or a second after the last read. A capture call never reads
+   * storage; identity lives in memory (spec section 27).
+   */
   stale(): void {
-    this.synced = -Infinity;
+    const wait = 1000 - (mono() - this.synced);
+    if (wait <= 0) this.sync();
+    else this.due ??= timer(() => ((this.due = undefined), this.sync()), wait);
   }
 
   scope(): Scope {
@@ -225,7 +226,6 @@ export abstract class DeviceClient extends Core {
 
   /** `touch: false` reads the ids without counting as activity, for what polls rather than acts. */
   who(touch: boolean): Actor {
-    this.sync();
     if (!this.identified) return {};
     const out: Actor = {};
     const device = this.device();
@@ -237,7 +237,6 @@ export abstract class DeviceClient extends Core {
   }
 
   allowed(kind: 'event' | 'error'): boolean {
-    this.sync();
     const never = this.o['cookielessMode'] === 'never' && this.consent !== 'granted';
     return kind === 'error' ? !(never && this.consent === 'denied') : !never;
   }

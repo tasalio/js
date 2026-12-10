@@ -5,7 +5,7 @@ import { capture, captureMessage as coreMessage, installNoise, type Hint } from 
 import { gzip, post, type Fetch } from '@tasalio/core/http';
 import { BOTS, OTLP_BODY, OTLP_LONG_VALUE, SLACK } from '@tasalio/core/limits';
 import { clean, reducePath, reduceUrl } from '@tasalio/core/normalize';
-import { FILTERED, OWN_IDS, redactText, sensitive } from '@tasalio/core/redact';
+import { FILTERED, OWN_IDS, redactText, scrubTelemetry, sensitive } from '@tasalio/core/redact';
 import type { CommonOptions, Integration } from '@tasalio/core/options';
 import { addBreadcrumb, fork, handle, newScope, newTrace, register, setContext, setTag, setTags, setUser, unregister, type Scope, type ScopeHandle, type Trace } from '@tasalio/core/scope';
 import { baggage, fromHeaders, propagates, sample, traceparent } from '@tasalio/core/trace';
@@ -404,6 +404,10 @@ export class ServerClient extends Core {
   }
 
   /** Attributes bounded for OTLP, with the ids that link the record to its user, device and session as they are. */
+  protected scrub(category: Category, r: Props): Props {
+    return category === 'log' || category === 'span' ? scrubTelemetry(this, r) : super.scrub(category, r);
+  }
+
   private attributes(a: Props, scope: Scope): Props {
     const own: Props = { 'user.id': scope.user, 'device.id': scope.device, 'tasalio.device_id': scope.device, 'session.id': scope.session };
     for (const k of Object.keys(own)) own[k] ??= typeof a[k] === 'string' ? a[k] : undefined;
