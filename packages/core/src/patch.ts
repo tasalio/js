@@ -30,7 +30,7 @@ const isNative = (f: unknown): boolean => typeof f === 'function' && /\[native c
 
 /**
  * The platform's own `name`, from before zone.js wrapped it, so the SDK's timers, observers and sends
- * never start Angular change detection (Datadog and Sentry do the same).
+ * never start Angular change detection.
  */
 export const unzoned = <T>(name: string): T => (G[`__zone_symbol__${name}`] ?? G[name]) as T;
 

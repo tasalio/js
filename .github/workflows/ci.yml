@@ -72,6 +72,8 @@ jobs:
           repository: tasalio/spec
           path: tasalio-spec
       - run: tasalio-spec/bin/sync --check .
+      - name: No other vendors' names, no attribution trailers
+        run: tasalio-spec/bin/no-competitors . && git log -1 --format=%B | tasalio-spec/bin/no-competitors --message /dev/stdin
 
   e2e:
     # The apps under e2e/apps, built and run against the spec's mock ingest.

@@ -204,7 +204,7 @@ export function captureMessage(c: Core, message: unknown, level?: unknown, hint?
   return typeof message === 'string' && message ? capture(c, undefined, { ...h, level: lvl }, message) : (c.log.warn('captureMessage needs a message'), '');
 }
 
-/** The debug-id registries, stack to id, merged so that for one file ours wins over Sentry's, and Sentry's over Turbopack's (spec section 24). */
+/** The debug-id registries, stack to id, merged so that for one file `_tasalioDebugIds` wins over `_sentryDebugIds`, and that over Turbopack's `_debugIds` (spec section 24). */
 export const debugIds = (): Props => Object.assign({}, ...['_debugIds', '_sentryDebugIds', '_tasalioDebugIds'].map((k) => (globalThis as Props)[k]));
 
 /** Debug ids on frames from the registries (spec section 24), and known noise and `ignoreErrors` dropped before the hook (spec section 7.3). */
