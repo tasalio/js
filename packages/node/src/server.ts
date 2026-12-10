@@ -356,7 +356,9 @@ export class ServerClient extends Core {
   checkIn(token: string, status: 'start' | 'ok' | 'fail' | number = 'ok', options: { runId?: string; body?: string } = {}): Promise<boolean> {
     return this.guard('checkIn', async () => {
       if (!this.o.enabled || typeof token !== 'string' || !token) return false;
-      const signal = status === 'ok' ? '' : `/${typeof status === 'number' ? Math.max(0, Math.min(255, Math.trunc(status))) : status}`;
+      const code = typeof status === 'number' && Number.isInteger(status) && status >= 0 && status <= 255;
+      // An exit code that is no exit code (-1, NaN, a signal's null) is a failure, never a success.
+      const signal = status === 'ok' ? '' : `/${code || status === 'start' ? status : 'fail'}`;
       const url = `${this.o.host}/v1/check-ins/${encodeURIComponent(token)}${signal}${options.runId ? `?rid=${encodeURIComponent(options.runId)}` : ''}`;
       const reply = await post(this.fetch, url, { body: options.body?.slice(0, 10_000) ?? '', headers: { 'Content-Type': 'text/plain', 'User-Agent': `${this.lib}/${this.version}` } }, this.o.requestTimeoutMs);
       if (reply.status >= 200 && reply.status < 300) return true;

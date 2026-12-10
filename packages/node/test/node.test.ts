@@ -420,3 +420,10 @@ it("span and log attributes go through redactedKeys, except the record's own use
   for (const r of [spans().find((s) => s['name'] === 'scoped')!, logs.find((l) => (l['body'] as { stringValue: string }).stringValue === 'scoped')!])
     expect(pick(r, ['user.id', 'session.id', 'device.id', 'session'])).toEqual(['u9', 's9', 'd9', '[Filtered]']);
 });
+
+it('a heartbeat exit code outside 0-255, not an integer, or missing (killed by a signal) is a failure', async () => {
+  const paths: string[] = [];
+  sdk.init({ key: 'tsl_sk_test', host: 'https://ingest.test', processHandlers: false, contextLines: 0, transport: async (url: string) => (paths.push(new URL(url).pathname), new Response(null, { status: 202 })) });
+  for (const code of [0, 3, 255, -1, 256, 1.5, NaN, null]) await sdk.checkIn('tok', code as number);
+  expect(paths.filter((p) => p.startsWith('/v1/check-ins/')).map((p) => p.slice('/v1/check-ins/tok'.length))).toEqual(['/0', '/3', '/255', '/fail', '/fail', '/fail', '/fail', '/fail']);
+});
