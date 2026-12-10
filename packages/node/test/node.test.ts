@@ -427,3 +427,21 @@ it('a heartbeat exit code outside 0-255, not an integer, or missing (killed by a
   for (const code of [0, 3, 255, -1, 256, 1.5, NaN, null]) await sdk.checkIn('tok', code as number);
   expect(paths.filter((p) => p.startsWith('/v1/check-ins/')).map((p) => p.slice('/v1/check-ins/tok'.length))).toEqual(['/0', '/3', '/255', '/fail', '/fail', '/fail', '/fail', '/fail']);
 });
+
+it('withHeartbeat never waits on its pings; flush sends them in order', async () => {
+  const pings: string[] = [];
+  sdk.init({
+    key: 'tsl_sk_test', host: 'https://ingest.test', processHandlers: false, contextLines: 0,
+    transport: async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path.startsWith('/v1/check-ins/')) await new Promise((r) => setTimeout(r, 1000));
+      pings.push(path);
+      return new Response(null, { status: 202 });
+    },
+  });
+  const t = performance.now();
+  expect(await sdk.withHeartbeat('tok', () => 7)).toBe(7);
+  expect(performance.now() - t).toBeLessThan(200);
+  await sdk.flush();
+  expect(pings.filter((p) => p.startsWith('/v1/check-ins/'))).toEqual(['/v1/check-ins/tok/start', '/v1/check-ins/tok']);
+});

@@ -94,6 +94,7 @@ export class ServerClient extends Core {
   /** Paths that get a scope but no SERVER span, such as a framework's static files. */
   ignorePath?: (path: string) => boolean;
   private spans = new Map<string, number>();
+  private pings: Promise<unknown> = Promise.resolve();
 
   constructor(
     options: unknown,
@@ -147,6 +148,7 @@ export class ServerClient extends Core {
     });
     if (this.o.logs) d.routes.push(otlp('/v1/logs', 'resourceLogs', 'scopeLogs', 'logRecords', 'rejectedLogRecords'));
     if (this.o.traces) d.routes.push(otlp('/v1/traces', 'resourceSpans', 'scopeSpans', 'spans', 'rejectedSpans'));
+    this.on('flush', (also) => (also as Promise<unknown>[] | undefined)?.push(this.pings));
     this.ready = remoteConfig(this, async (url) => this.fetch(url, { headers: { Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` } })).then(() => undefined);
     this.start(defaults);
   }
@@ -352,8 +354,17 @@ export class ServerClient extends Core {
     };
   }
 
-  /** Pings a heartbeat (api.md section 18.2). Never throws and never waits past `requestTimeoutMs`. */
+  /**
+   * Queues a heartbeat ping (api.md section 18.2), sent once and in order after those before it; `flush` and
+   * `close` cover it. Never throws; settles `true` once ingest took it.
+   */
   checkIn(token: string, status: 'start' | 'ok' | 'fail' | number = 'ok', options: { runId?: string; body?: string } = {}): Promise<boolean> {
+    const p = this.pings.then(() => this.ping(token, status, options)).catch(() => false);
+    this.pings = p;
+    return p;
+  }
+
+  private ping(token: string, status: 'start' | 'ok' | 'fail' | number, options: { runId?: string; body?: string }): Promise<boolean> {
     return this.guard('checkIn', async () => {
       if (!this.o.enabled || typeof token !== 'string' || !token) return false;
       const code = typeof status === 'number' && Number.isInteger(status) && status >= 0 && status <= 255;
@@ -370,13 +381,13 @@ export class ServerClient extends Core {
   /** `start`, then `ok` or `fail` with the error's message; returns what `fn` returns and throws what it throws. */
   async withHeartbeat<T>(token: string, fn: () => T | Promise<T>): Promise<T> {
     const runId = hex(8);
-    await this.checkIn(token, 'start', { runId });
+    void this.checkIn(token, 'start', { runId });
     try {
       const out = await fn();
-      await this.checkIn(token, 'ok', { runId });
+      void this.checkIn(token, 'ok', { runId });
       return out;
     } catch (error) {
-      await this.checkIn(token, 'fail', { runId, body: error instanceof Error ? `${error.name}: ${error.message}\n${error.stack ?? ''}` : str(error) });
+      void this.checkIn(token, 'fail', { runId, body: error instanceof Error ? `${error.name}: ${error.message}\n${error.stack ?? ''}` : str(error) });
       throw error;
     }
   }

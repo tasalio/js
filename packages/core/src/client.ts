@@ -247,8 +247,9 @@ export abstract class Core {
       this.teardowns.clear();
       if (!d) return true;
       if (d.stopped) return false;
-      this.emit('flush');
-      const ok = await within(d.flush(), typeof timeoutMs === 'number' && timeoutMs >= 0 ? timeoutMs : this.o.shutdownTimeoutMs, false);
+      const also: Promise<unknown>[] = [];
+      this.emit('flush', also);
+      const ok = await within(Promise.all([d.flush(), ...also]).then(([sent]) => sent), typeof timeoutMs === 'number' && timeoutMs >= 0 ? timeoutMs : this.o.shutdownTimeoutMs, false);
       for (const r of d.routes) for (const e of r.q) d.count('send_error', e.c);
       if (d.size) this.log.warn(`${d.size} record(s) unsent at close`);
       d.stopped = true;
