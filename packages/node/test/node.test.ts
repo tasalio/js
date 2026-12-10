@@ -801,3 +801,24 @@ describe('framework traps (spec section 13.1)', () => {
     expect(attr(spans().find((s) => s['kind'] === 2)!, 'http.response.status_code')).toEqual({ intValue: '503' });
   });
 });
+
+it('a track, capture or flush from a hook is queued without re-entering the hook, and that flush is false at once (spec section 21)', async () => {
+  sent.length = 0;
+  const flushes: Promise<boolean>[] = [];
+  let calls = 0;
+  const hook = (r: Record<string, unknown>) => {
+    calls++;
+    client.track('from a hook');
+    client.captureMessage('from a hook');
+    flushes.push(client.flush());
+    return r;
+  };
+  const client = sdk.createClient({ key: 'tsl_sk_test', host: 'https://ingest.test', transport, logger: {}, beforeTrack: hook, beforeSend: hook });
+  client.track('a');
+  client.captureException(new Error('boom'));
+  expect(calls).toBe(2);
+  expect(await Promise.race([Promise.all(flushes), new Promise((r) => setImmediate(() => r('waited')))])).toEqual([false, false]);
+  await client.flush();
+  expect(events().map((e) => e['name']).sort()).toEqual(['a', 'from a hook', 'from a hook']);
+  await client.client.close(0);
+});

@@ -57,6 +57,8 @@ export abstract class Core {
   ignore: Pattern[];
   targets: Pattern[];
   closed?: Promise<boolean>;
+  /** A `before*` hook is running: what it captures is queued without it, and its flush is `false` (spec section 21). */
+  private hooking = false;
   ready: Promise<void> = Promise.resolve();
   readonly procs: Processor[] = [];
   /** Turns a record away before hooks: known noise, ignoreErrors. */
@@ -195,12 +197,15 @@ export abstract class Core {
       this.log.debug(`dropped: ${why}`);
       return d.count('event_processor', category), false;
     }
-    if (typeof hook === 'function') {
+    if (typeof hook === 'function' && !this.hooking) {
+      this.hooking = true;
       try {
         r = hook(r);
       } catch (error) {
         this.log.warn(`a before-hook threw, record dropped: ${str(error)}`, 'hook');
         r = null;
+      } finally {
+        this.hooking = false;
       }
       if (r === null || r === undefined) return d.count('before_send', category), false;
       if (!isObj(r)) {
@@ -245,7 +250,7 @@ export abstract class Core {
   /** `true` when every record queued now was accepted (spec section 16.2). */
   flush(timeoutMs?: unknown): Promise<boolean> {
     if (!this.d) return Promise.resolve(true);
-    if (this.closed || this.d.stopped) return Promise.resolve(false);
+    if (this.closed || this.d.stopped || this.hooking) return Promise.resolve(false);
     const also: Promise<unknown>[] = [];
     this.emit('flush', also);
     const p = Promise.all([this.d.flush(true), ...also]).then(([ok]) => ok);
