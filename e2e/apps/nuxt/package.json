@@ -5,6 +5,6 @@
   "dependencies": {
     "@tasalio/nuxt": "workspace:*",
     "nuxt": "^4.7.1",
-    "vue": "^3.5.0"
+    "vue": "^3.5.47"
   }
 }
