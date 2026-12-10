@@ -26,13 +26,14 @@ function about(): Record<string, unknown> {
   // iOS reports the update id in capitals, Android in lower case: one release either way.
   const update = updates?.['isEmbeddedLaunch'] === false ? String(updates['updateId'] ?? '').toLowerCase() || undefined : undefined;
   const device = m['ExpoDevice'];
-  const constants = Platform.constants as { Release?: string; Model?: string; Manufacturer?: string; uiMode?: string };
+  const constants = Platform.constants as { Release?: string; Model?: string; Manufacturer?: string };
   const { width, height } = Dimensions.get(Platform.OS === 'ios' ? 'window' : 'screen');
   const intl = Intl.DateTimeFormat().resolvedOptions();
   return {
     $os: Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'android' ? 'Android' : Platform.OS,
     $os_version: String(constants.Release ?? Platform.Version),
-    $device: (Platform.OS === 'ios' && Platform.isPad) || constants.uiMode === 'tablet' ? 'tablet' : 'mobile',
+    // Android has no tablet flag: one is a screen whose smaller side is 600 dp or more. Expo's DeviceType 2 is a tablet.
+    $device: device?.['deviceType'] === 2 || (Platform.OS === 'ios' ? Platform.isPad : Platform.OS === 'android' && Math.min(width, height) >= 600) ? 'tablet' : 'mobile',
     $screen_width: Math.round(width),
     $screen_height: Math.round(height),
     ...(version ? { $app_version: version, $app_build: build } : {}),
@@ -66,12 +67,18 @@ export const lifecycle = (): Integration => ({
   name: 'lifecycle',
   setup: ((c: MobileClient) => {
     let away = AppState.currentState === 'background';
-    if (!away) coreTrack(c, '$app_open', { $from_background: false }, undefined, true);
+    // A launch in the background (a push, a fetch) opens the app first when it comes to the front.
+    let opened = false;
+    const open = () => {
+      coreTrack(c, '$app_open', { $from_background: opened }, undefined, true);
+      opened = true;
+    };
+    if (!away) open();
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'active' && away) {
         away = false;
         c.d?.online();
-        coreTrack(c, '$app_open', { $from_background: true }, undefined, true);
+        open();
       } else if (next === 'background' && !away) {
         away = true;
         coreTrack(c, '$app_background', {}, undefined, true);

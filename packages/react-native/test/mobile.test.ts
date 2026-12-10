@@ -1,11 +1,21 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-vi.mock('react-native', () => ({
-  AppState: { addEventListener: () => ({ remove: () => undefined }) },
-  Dimensions: { get: () => ({ width: 390, height: 844 }) },
-  Platform: { OS: 'ios', Version: '18.0', constants: {}, isPad: false },
-}));
+const rn = vi.hoisted(() => {
+  const fresh = () => ({
+    AppState: { currentState: 'active' as string, change: undefined as ((s: string) => void) | undefined, addEventListener(_: string, fn: (s: string) => void) {
+      this.change = fn;
+      return { remove: () => undefined };
+    } },
+    Dimensions: { size: { width: 390, height: 844 }, get(_: string) {
+      return this.size;
+    } },
+    Platform: { OS: 'ios', Version: '18.0' as string | number, constants: {} as Record<string, unknown>, isPad: false },
+  });
+  return Object.assign(fresh(), { reset: (r: object) => Object.assign(r, fresh()) });
+});
+vi.mock('react-native', () => rn);
 import * as sdk from '../src/client';
+import { init } from '../src/index';
 import { Ingest } from '../../../test/runner';
 import manifest from '../package.json';
 
@@ -24,6 +34,8 @@ const offline = async (): Promise<Response> => Promise.reject(new TypeError('Net
 afterEach(async () => {
   await relaunch();
   disk.clear();
+  rn.reset(rn);
+  delete (globalThis as { expo?: unknown }).expo;
 });
 
 it('Hermes frames point at the bundle; calls before storage is read wait for it', async () => {
@@ -269,4 +281,30 @@ it('with no storage given it uses the AsyncStorage the app installed, which the 
   const name = '@react-native-async-storage/async-storage';
   expect(manifest.peerDependencies).toHaveProperty([name]);
   expect(manifest.peerDependenciesMeta[name]).toEqual({ optional: true });
+});
+
+it('an Android tablet is a tablet: smallest width of 600 dp or more, or Expo calling it one', async () => {
+  const device = (width: number, height: number, deviceType?: number) => {
+    rn.Platform = { OS: 'android', Version: 34, constants: { Release: '14', uiMode: 'normal' }, isPad: false };
+    rn.Dimensions.size = { width, height };
+    (globalThis as { expo?: unknown }).expo = deviceType ? { modules: { ExpoDevice: { deviceType } } } : undefined;
+    return init({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: new Ingest().transport, storage, defaultIntegrations: false }).context()['$device'];
+  };
+  expect(device(800, 1280)).toBe('tablet');
+  await relaunch();
+  expect(device(412, 915)).toBe('mobile');
+  await relaunch();
+  expect(device(500, 800, 2)).toBe('tablet');
+});
+
+it('a launch in the background sends its first $app_open as not from the background', async () => {
+  rn.AppState.currentState = 'background';
+  const ingest = new Ingest();
+  const c = init({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport, storage });
+  await c.ready;
+  rn.AppState.change!('active');
+  rn.AppState.change!('background');
+  rn.AppState.change!('active');
+  await sdk.flush();
+  expect(ingest.wire.filter((w) => w.value['name'] === '$app_open').map((w) => (w.value['payload'] as Record<string, unknown>)['$from_background'])).toEqual([false, true]);
 });
