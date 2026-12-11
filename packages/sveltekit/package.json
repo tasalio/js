@@ -46,7 +46,7 @@
     "@sveltejs/kit": ">=2"
   },
   "devDependencies": {
-    "@sveltejs/kit": "^3.4.1"
+    "@sveltejs/kit": "^3.5.0"
   },
   "publishConfig": { "access": "public" }
 }
