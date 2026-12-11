@@ -1,5 +1,13 @@
 # @tasalio/react-router
 
+## 0.4.0
+
+### Patch Changes
+
+- Updated dependencies [4fe4fca]
+  - @tasalio/browser@0.4.0
+  - @tasalio/node@0.4.0
+
 ## 0.3.1
 
 ### Patch Changes
