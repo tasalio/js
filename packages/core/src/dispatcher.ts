@@ -250,6 +250,9 @@ export class Dispatcher {
    * Every record queued when this is called was accepted. Serialised: one drain at a time.
    * `explicit` is the app asking: it tries past the local backoff, never past a wait the server asked for.
    */
+  /** Settles once the remote config is read, which may turn records away before any is sent (spec section 22). */
+  gate?: Promise<unknown>;
+
   flush(explicit = false): Promise<boolean> {
     const run = (): Promise<boolean> => this.drain(explicit).catch(() => false);
     const p = this.chain && this.serial ? this.chain.then(run, run) : run();
@@ -261,6 +264,7 @@ export class Dispatcher {
   }
 
   private async drain(explicit: boolean): Promise<boolean> {
+    if (this.gate) await this.gate;
     if (this.stopped) return false;
     const owed = new Set(this.routes.flatMap((r) => r.q));
     let ok = true;

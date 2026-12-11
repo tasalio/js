@@ -1,4 +1,4 @@
-import { captureException, getClient, init as browserInit, page, type BrowserOptions } from '@tasalio/browser';
+import { captureException, getClient, init as browserInit, type BrowserOptions } from '@tasalio/browser';
 import { useEffect } from 'react';
 
 export * from '@tasalio/browser';
@@ -21,18 +21,17 @@ export function onRouterTransitionStart(url: string): void {
   const until = Date.now() + 10_000;
   const wait = () => {
     if (id !== transition || Date.now() > until) return;
-    if (location.pathname === to) page();
+    if (location.pathname === to) getClient()?.navigated(undefined);
     else requestAnimationFrame(wait);
   };
   wait();
 }
 
-const report = (error: unknown, digest?: string) =>
-  captureException(error, { handled: false, mechanism: 'framework', tags: digest ? { digest } : undefined });
+const report = (error: unknown) => captureException(error, { handled: false, mechanism: 'framework' });
 
-/** In error.tsx and global-error.tsx: `useReportError(error)`. */
+/** In error.tsx and global-error.tsx: `useReportError(error)`. An error with a `digest` was thrown on the server, which reported it through `onRequestError`. */
 export function useReportError(error: Error & { digest?: string }): void {
-  useEffect(() => void report(error, error?.digest), [error]);
+  useEffect(() => void (error?.digest || report(error)), [error]);
 }
 
 /**

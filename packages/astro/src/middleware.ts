@@ -1,5 +1,5 @@
 import type { MiddlewareHandler } from 'astro';
-import { captureException, getClient, init, withTasalio } from '@tasalio/node';
+import { captureException, getClient, withTasalio } from '@tasalio/node';
 
 /**
  * Added by the integration for on-demand routes: each request in its own scope (trace and visitor from
@@ -7,7 +7,6 @@ import { captureException, getClient, init, withTasalio } from '@tasalio/node';
  */
 export const onRequest: MiddlewareHandler = (context, next) => {
   if (context.isPrerendered) return next();
-  const client = getClient() ?? init();
   const run = async () => {
     const scope = getClient()?.scope();
     if (scope) scope.route = context.routePattern;
@@ -26,5 +25,6 @@ export const onRequest: MiddlewareHandler = (context, next) => {
     }
   };
   const cf = (context.locals as { runtime?: { env?: unknown; ctx?: unknown } } | undefined)?.runtime;
-  return client.als?.getStore() || !client.d ? run() : withTasalio((_req: Request, ..._rest: unknown[]) => run())(context.request, cf?.env ?? {}, cf?.ctx);
+  // The client starts on the first request, from `process.env` or, on Workers, the env binding.
+  return withTasalio((_req: Request, ..._rest: unknown[]) => run())(context.request, cf?.env ?? {}, cf?.ctx);
 };

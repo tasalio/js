@@ -31,6 +31,8 @@ export interface Resolved extends Required<Omit<CommonOptions, 'release' | 'befo
   [extra: string]: unknown;
 }
 
+export const SPEC = '1.6.0';
+
 export const DEFAULTS = {
   key: '', host: 'https://in.tasalio.com', enabled: true, environment: 'production',
   errors: true, events: true, logs: true, traces: true,
@@ -51,6 +53,10 @@ export abstract class Core {
   log = new Log();
   readonly o: Resolved;
   d?: Dispatcher;
+  /** The dispatcher while a remote config says `enabled: false` (spec section 22). */
+  paused?: Dispatcher;
+  /** The options the code set that a remote config may turn down, as the code set them. */
+  own?: Props;
   redact: KeyEntry[];
   /** Literals that never leave: `redactValues` and the SDK's own key (spec section 19.3). */
   secrets: string[] = [];
@@ -105,7 +111,7 @@ export abstract class Core {
     }
     if (!/^[a-z0-9:/.\-[\]]+$/i.test(this.o.host) && !this.o.host.startsWith('/')) this.log.warn(`host "${this.o.host}" is not an address`);
     this.o.host = this.o.host.replace(/\/+$/, '');
-    const context = JSON.stringify({ $lib: lib, $lib_version: version, $spec: '1.5.0', $environment: this.o.environment, ...(this.o.release ? { $release: this.o.release } : {}) });
+    const context = JSON.stringify({ $lib: lib, $lib_version: version, $spec: SPEC, $environment: this.o.environment, ...(this.o.release ? { $release: this.o.release } : {}) });
     this.d = new Dispatcher({
       send: (path, body, gzip) => this.send(path, body, gzip),
       log: this.log,
@@ -166,7 +172,7 @@ export abstract class Core {
   }
 
   emit(name: string, payload?: unknown): void {
-    for (const fn of this.listeners.get(name) ?? []) this.guard(`${name} listener`, () => fn(payload));
+    for (const fn of this.listeners.get(name)?.slice() ?? []) this.guard(`${name} listener`, () => fn(payload));
   }
 
   /** Adds an integration; a second one with the same name is a no-op. */
@@ -289,11 +295,15 @@ const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 export const eventId = (given: unknown): string => (typeof given === 'string' && UUID.test(given) ? given.toLowerCase() : uuid());
 export const stamp = (t: unknown): string => (t instanceof Date && !Number.isNaN(t.getTime()) ? t.toISOString() : typeof t === 'number' && Number.isFinite(t) ? iso(t) : iso());
 
-/** `landed` is the context of a record captured earlier than it is sent, such as the landing page view held for consent. */
-export function track(c: Core, name: unknown, properties?: unknown, options?: unknown, internal = false, landed?: Props): void {
+/**
+ * `internal` lets a `$` name through; `'web'` marks an automatic page or web-analytics event, which `services.web: false`
+ * turns off (api.md section 19.3). `landed` is the context of a record captured earlier than it is sent, such as the
+ * landing page view held for consent.
+ */
+export function track(c: Core, name: unknown, properties?: unknown, options?: unknown, internal: boolean | 'web' = false, landed?: Props): void {
   c.guard('track', () => {
     const d = c.d;
-    if (!d || !c.o.events) return;
+    if (!d || !c.o.events || (internal === 'web' && c.o['web'] === false)) return;
     if (typeof name !== 'string' || !name || (name.startsWith('$') && !internal)) {
       c.log.warn(typeof name === 'string' && name ? `"${name}" not sent: $ names are reserved` : 'track needs an event name');
       return d.count('invalid', 'event');
@@ -308,7 +318,7 @@ export function track(c: Core, name: unknown, properties?: unknown, options?: un
     }
     const context = landed ?? { ...c.context(scope), ...(scope.route ? { $route: scope.route } : {}) };
     const payload = c.clean({ ...scope.props, ...(isObj(properties) ? properties : {}) }, MAX_PROPS - Object.keys(context).length - 5);
-    const record: Props = { name, event_id: eventId(call['eventId']), timestamp: stamp(call['timestamp']), ...who, payload, context };
+    const record: Props = { name, event_id: eventId(call['eventId']), timestamp: stamp(call['timestamp']), ...who, trace_id: scope.trace.t, span_id: scope.trace.s, payload, context };
     c.submit('event', record, c.o.beforeTrack, c.o.eventSampleRate, who.user_id ?? who.device_id);
   });
 }
@@ -316,7 +326,7 @@ export function track(c: Core, name: unknown, properties?: unknown, options?: un
 /** Sends set, setOnce and unset exactly as given, never merged with earlier calls (spec section 5). */
 export function traits(c: Core, user: string | undefined, ops: { $set?: unknown; $set_once?: unknown; $unset?: unknown }, call?: unknown): void {
   const d = c.d;
-  if (!d) return;
+  if (!d || !c.o.events) return;
   const parsed = parseTraits(ops);
   for (const drop of parsed.drops) c.log.warn(describeDrop(drop), `trait ${drop.code}`);
   const nulls = [ops.$set, ops.$set_once].flatMap((m) => (isObj(m) ? Object.keys(m).filter((k) => m[k] === null) : []));
@@ -336,7 +346,7 @@ export function traits(c: Core, user: string | undefined, ops: { $set?: unknown;
 
 export function identify(c: Core, userId: unknown, set?: unknown, setOnce?: unknown, call?: unknown): void {
   c.guard('identify', () => {
-    if (!c.d) return;
+    if (!c.d || !c.o.events) return;
     const id = validId(userId);
     if (!id) {
       c.log.warn(`identify: "${str(userId).slice(0, 40)}" is not a user id`);

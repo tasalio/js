@@ -11,6 +11,8 @@ type Event = { type: number; timestamp: number; data?: Props };
 
 const STATE = 'tsl_replay';
 const PARKED = 'tsl_replay_buffer';
+/** The session the server refused recordings for, so no later page of it tries again. */
+const REFUSED = 'tsl_replay_refused';
 const strip = (href: string) => href.split(/[?#]/)[0]!.slice(0, 2048);
 const at = (line: string) => Number(/"timestamp":(\d+)/.exec(line)?.[1] ?? Date.now());
 // Every input type rrweb can mask, `hidden` (often a CSRF token) and `file` (a local path) included.
@@ -92,9 +94,10 @@ const markNatives = () => {
 };
 
 /** Records with rrweb and sends a segment every 5 seconds or at 1 MiB (api.md section 19). Returns the stop. */
-export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, present: boolean, ended: () => void): () => void {
+export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, present: boolean, ended: () => void): (() => void) | undefined {
   let who = c.actor();
   const session = who.session_id!;
+  if (ss.get(REFUSED)?.['s'] === session) return undefined;
   const saved = ss.get(STATE);
   // A duplicated tab copies sessionStorage; only the tab that wrote the state resumes it.
   const resumed = saved?.['s'] === session && saved['tab'] === c.tab;
@@ -296,6 +299,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, pr
       const status = await c.fetch(c.keyed(`${c.o.host}/v1/replay`), { method: 'POST', body, credentials: 'omit', redirect: 'manual', referrerPolicy: 'strict-origin' }).then((r) => (isHtml(r.headers.get('content-type')) || (r.status >= 300 && r.status < 400) ? 0 : r.status), () => 0);
       if (status === 403 || status === 409 || status === 429) {
         c.d?.count(status === 429 ? 'ratelimit' : 'send_error', 'replay');
+        ss.set(REFUSED, { s: session });
         return stop(`the server answered ${status}`);
       }
       if (status === 413) {
@@ -379,6 +383,7 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, pr
   };
   const convert = () => {
     mode = 'session';
+    c.replayId = id;
     started = lines.length ? at(lines[0]!) : Date.now();
     save();
     void flush(true);
@@ -395,7 +400,8 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, pr
       urls = Array.isArray(parked['u']) ? (parked['u'] as string[]) : [];
     }
   }
-  c.replayId = id;
+  // A buffer that may never be sent names no replay to a backend, nor to getReplayId().
+  if (mode === 'session') c.replayId = id;
   excluded = blocked();
   save();
   start();

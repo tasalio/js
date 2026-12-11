@@ -10,7 +10,7 @@ import type { CommonOptions, Integration } from '@tasalio/core/options';
 import { addBreadcrumb, fork, handle, newScope, newTrace, register, setContext, setTag, setTags, setUser, unregister, type Scope, type ScopeHandle, type Trace } from '@tasalio/core/scope';
 import { baggage, fromHeaders, propagates, sample, traceparent } from '@tasalio/core/trace';
 import { validId } from '@tasalio/core/traits';
-import { attempt, bytes, cut, hex, isObj, mono, now, sleep, str, tail, uuid, within, type Props } from '@tasalio/core/util';
+import { attempt, bytes, cut, hex, isObj, mono, now, sleep, str, tail, timer, uuid, within, type Props } from '@tasalio/core/util';
 import { VERSION } from './version';
 
 export interface ServerOptions extends CommonOptions {
@@ -225,7 +225,9 @@ export class ServerClient extends Core {
           if (s >= 200 && s < 300) return { action: 'drop', wait: 0, code: 'ok' };
           if (s === 0 || s === 429 || s === 502 || s === 503 || s === 504) return { action: 'retry', wait: 0, code: s ? `http_${s}` : 'network' };
           if (s === 413) return { action: 'split', wait: 0, code: 'http_413' };
-          return { action: s === 401 || s === 403 ? 'shutdown' : 'drop', wait: 0, code: `http_${s}` };
+          // A monthly cap, a full disk or a key without the otlp scope: each ends or costs nothing to ask again (spec section 15.3).
+          if (s === 403) return { action: 'hold', wait: 3600, code: 'http_403' };
+          return { action: s === 401 ? 'shutdown' : 'drop', wait: 0, code: `http_${s}` };
         },
         rejected: (body) => {
           const p = isObj(body) ? (body['partialSuccess'] ?? body['partial_success']) : undefined;
@@ -239,11 +241,20 @@ export class ServerClient extends Core {
     this.start(defaults);
   }
 
-  /** Reads `/v1/config` once, in the background. A Worker may do I/O only inside a request, so the edge build calls this from one. */
-  configure(): Promise<void> | undefined {
-    if (this.configured || !this.d) return undefined;
+  /** Reads `/v1/config` in the background, and with `again` once more each `max-age`. A Worker may do I/O only inside a request, so the edge build calls this from one. */
+  configure(again = false): Promise<void> | undefined {
+    if (this.configured || !(this.d ?? this.paused)) return undefined;
     this.configured = true;
-    return (this.ready = remoteConfig(this, async (url) => this.quietly(() => this.fetch(url, { headers: { Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` } }))).then(() => undefined));
+    let age = 0;
+    const get = async (url: string) => {
+      const r = await this.quietly(() => this.fetch(url, { headers: { Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` } }));
+      age = Number(/max-age=(\d+)/.exec(r.headers?.get('cache-control') ?? '')?.[1] ?? 0);
+      return r;
+    };
+    return (this.ready = remoteConfig(this, get).then(() => {
+      // A long-lived process reads it again once its max-age, a minute at least, has passed: a lifted restriction ends without a restart.
+      if (again && !this.closed && (this.d ?? this.paused)) timer(() => ((this.configured = false), void this.configure(true)), Math.max(60, age) * 1000);
+    }));
   }
 
   scope(): Scope {
@@ -427,7 +438,7 @@ export class ServerClient extends Core {
     const live: Live = { trace: child.trace, name: str(name), kind: options.kind ?? 1, start: now(), attributes: isObj(options.attributes) ? options.attributes : {} };
     const end = (error?: unknown) => {
       live.error = error !== undefined;
-      this.endSpan(live);
+      this.endSpan(live, child);
     };
     let out: T;
     try {
@@ -441,7 +452,7 @@ export class ServerClient extends Core {
     return out;
   }
 
-  endSpan(span: Live): void {
+  endSpan(span: Live, scope = this.scope()): void {
     this.guard('span', () => {
       const d = this.d;
       if (!d || !this.o.traces || span.trace.sampled === false) return;
@@ -458,7 +469,7 @@ export class ServerClient extends Core {
         kind: span.kind,
         startTimeUnixNano: nanos(span.start),
         endTimeUnixNano: nanos(Math.max(span.start, now())),
-        attributes: attrs(this.attributes(span.attributes, this.scope())),
+        attributes: attrs(this.attributes(span.attributes, scope)),
         status: { code: span.error ? 2 : 0 },
       };
       this.submit('span', record, this.o['beforeSendSpan']);
@@ -492,7 +503,7 @@ export class ServerClient extends Core {
       live.name = `${req.method} ${at}`;
       live.error = status >= 500;
       live.attributes = { 'http.request.method': req.method, 'url.path': at, 'http.route': r, 'http.response.status_code': status };
-      this.als ? this.als.run(scope, () => this.endSpan(live)) : this.endSpan(live);
+      this.endSpan(live, scope);
     };
     return this.withScope(() => fn(finish), scope);
   }
@@ -502,10 +513,20 @@ export class ServerClient extends Core {
     return url.startsWith(`${this.o.host}/v1/`);
   }
 
+  /** `<meta>` tags that carry this request's trace and identity into the page it renders (spec section 4.4); `''` outside a request. */
+  traceMeta(): string {
+    const scope = this.als?.getStore();
+    if (!scope) return '';
+    const esc = (v: string) => v.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+    const bag = baggage({ device_id: scope.device, session_id: scope.session });
+    return `<meta name="traceparent" content="${esc(traceparent(scope.trace))}">${bag ? `\n<meta name="baggage" content="${esc(bag)}">` : ''}`;
+  }
+
   /** `traceparent` and `baggage` for an outgoing request, or nothing when `url` is not a target. */
   outgoing(url: string, method = 'GET'): { headers?: Record<string, string>; done: (status: number) => void } {
     const scope = this.scope();
     const targeted = propagates(url, this.targets);
+    const bag = baggage({ device_id: scope.device, session_id: scope.session });
     const span: Live = { trace: { ...scope.trace, s: hex(8), p: scope.trace.s }, name: '', kind: 3, start: now(), attributes: {} };
     let host = '';
     try {
@@ -514,13 +535,13 @@ export class ServerClient extends Core {
       // a relative or unreadable url gets no span attribute
     }
     return {
-      headers: targeted ? { traceparent: traceparent(span.trace), baggage: baggage('', { device_id: scope.device, session_id: scope.session }), ...(span.trace.ts ? { tracestate: span.trace.ts } : {}) } : undefined,
+      headers: targeted ? { traceparent: traceparent(span.trace), ...(bag ? { baggage: bag } : {}), ...(span.trace.ts ? { tracestate: span.trace.ts } : {}) } : undefined,
       done: (status) => {
         if (this.ingest(url)) return;
         span.name = method;
         span.error = status === 0 || status >= 500;
         span.attributes = { 'http.request.method': method, 'server.address': host, 'url.full': reduceUrl(url), 'http.response.status_code': status || undefined };
-        this.endSpan(span);
+        this.endSpan(span, scope);
       },
     };
   }
@@ -709,6 +730,8 @@ export function api(get: () => ServerClient | undefined) {
         const get = (n: string) => (h instanceof Headers ? h.get(n) : isObj(h) ? (h[n] ?? h[n.toLowerCase()]) : undefined);
         c.adopt(c.scope(), get);
       }, undefined),
+    /** `<meta name="traceparent">` and `<meta name="baggage">` for a page rendered in this request, for the browser SDK to continue; `''` outside one. */
+    traceMeta: (): string => call((c) => c.traceMeta(), ''),
     startSpan: <T>(name: string, fn: () => T, options?: SpanOptions): T => {
       if (!callable(fn, 'startSpan')) return undefined as T;
       const c = get();
@@ -734,10 +757,10 @@ export type Handler = (request: Request, ...rest: any[]) => Response | Promise<R
 type WaitUntil = { waitUntil?(p: Promise<unknown>): void };
 type Later = (p: Promise<unknown>) => void;
 
-/** The platform's `waitUntil`: a handler argument's (Workers, Vercel Edge, Netlify), Supabase's `EdgeRuntime`, or Vercel's request context. */
+/** The platform's `waitUntil`: a handler argument's (Workers, Vercel Edge, Netlify), Supabase's `EdgeRuntime`, Vercel's request context, or Netlify's. */
 export function waitUntil(rest: unknown[] = []): Later | undefined {
-  const g = globalThis as { EdgeRuntime?: WaitUntil } & Record<symbol, { get?(): WaitUntil | undefined } | undefined>;
-  const at = [...rest, g.EdgeRuntime, g[Symbol.for('@vercel/request-context')]?.get?.()].find((r): r is WaitUntil => isObj(r) && attempt(() => typeof r['waitUntil'] === 'function', false));
+  const g = globalThis as { EdgeRuntime?: WaitUntil; Netlify?: { context?: WaitUntil | null } } & Record<symbol, { get?(): WaitUntil | undefined } | undefined>;
+  const at = [...rest, g.EdgeRuntime, g[Symbol.for('@vercel/request-context')]?.get?.(), g.Netlify?.context].find((r): r is WaitUntil => isObj(r) && attempt(() => typeof r['waitUntil'] === 'function', false));
   return at && ((p) => at.waitUntil!(p));
 }
 
@@ -832,3 +855,13 @@ export const wrapper =
     }) as never;
   };
 export type { Scope, Category };
+
+/**
+ * Whether an error a framework hands over is the server's fault, so it is reported: its status (`getStatus()`,
+ * `status` or `statusCode`, else `fallback`) is 5xx or missing, never a redirect or a 4xx.
+ */
+export function isServerError(error: unknown, fallback = 500): boolean {
+  const e = (isObj(error) ? error : {}) as { getStatus?: unknown; status?: unknown; statusCode?: unknown };
+  const s = Number((typeof e.getStatus === 'function' ? (e.getStatus as () => unknown)() : undefined) ?? e.status ?? e.statusCode ?? fallback);
+  return !(s >= 300 && s < 500);
+}

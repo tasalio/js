@@ -47,7 +47,7 @@ function about(): Record<string, unknown> {
     $locale: intl.locale,
     $timezone: intl.timeZone,
     // What the CLI's Xcode, Gradle and Expo hooks upload under (spec section 23); an update keeps it.
-    $release: process.env.EXPO_PUBLIC_TASALIO_RELEASE || (version && build ? `${version}+${build}` : undefined),
+    $release: version && build ? `${version}+${build}` : undefined,
   };
 }
 
@@ -69,7 +69,7 @@ async function asyncStorage(): Promise<Storage | undefined> {
 export const lifecycle = (): Integration => ({
   name: 'lifecycle',
   setup: ((c: MobileClient) => {
-    let away = AppState.currentState === 'background';
+    let away = (c.away = AppState.currentState === 'background');
     // A launch in the background (a push, a fetch) opens the app first when it comes to the front.
     let opened = false;
     const open = () => {
@@ -91,13 +91,13 @@ export const lifecycle = (): Integration => ({
     const linked = Linking.addEventListener('url', ({ url }) => deepLink(url));
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'active' && away) {
-        away = false;
+        away = c.away = false;
         refresh();
         c.d?.online();
         open();
       } else if (next === 'background' && !away) {
-        away = true;
         coreTrack(c, '$app_background', {}, undefined, true);
+        away = c.away = true;
         c.save();
         void c.flush();
       }
@@ -108,10 +108,11 @@ export const lifecycle = (): Integration => ({
 
 /**
  * Starts Tasalio in the app. Never throws; with no key it does nothing and says so once.
- * Reads `EXPO_PUBLIC_TASALIO_KEY` when no key is given. Defaults: errors, launches, lifecycle, network and breadcrumbs.
+ * Pass `key` from the app's own code, such as `process.env.EXPO_PUBLIC_TASALIO_KEY`: Expo inlines those variables
+ * in the app's files only, never in a package. Defaults: errors, launches, lifecycle, network and breadcrumbs.
  */
 export function init(options: MobileOptions = {}): MobileClient {
-  const { storage, ...o } = { key: process.env.EXPO_PUBLIC_TASALIO_KEY, ...options };
+  const { storage, ...o } = options;
   let info: Record<string, unknown> = {};
   try {
     info = about();
@@ -123,7 +124,7 @@ export function init(options: MobileOptions = {}): MobileClient {
   // Expo Router's static web rendering runs the app in Node: nothing to record there.
   const rendering = Platform.OS === 'web' && typeof window === 'undefined';
   return start(
-    { ...($release && !o.release ? { release: $release } : {}), ...(dev && !o.environment ? { environment: 'development' } : {}), ...o, ...(rendering ? { enabled: false } : {}) },
+    { ...(dev && !o.environment ? { environment: 'development' } : {}), ...o, ...($release && !o.release ? { release: $release } : {}), ...(rendering ? { enabled: false } : {}) },
     storage ?? asyncStorage(),
     context,
     [errors(exceptionsManager()), launches(), lifecycle(), network(), breadcrumbs()],

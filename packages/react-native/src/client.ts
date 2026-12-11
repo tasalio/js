@@ -7,9 +7,9 @@ import { gzip, post, type Fetch } from '@tasalio/core/http';
 import { reducePage, reduceUrl } from '@tasalio/core/normalize';
 import type { Breadcrumb, EventName, EventProps, Integration } from '@tasalio/core/options';
 import { onRequest } from '@tasalio/core/patch';
-import { consoleCrumbs, addBreadcrumb as crumb, fork, handle, newTrace, register as reg, setContext as ctx, setTag as tag, setTags as tags, setUser as user, unregister as unreg, type ScopeHandle } from '@tasalio/core/scope';
-import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
-import { attempt, hex, isObj, timer, within, type Props } from '@tasalio/core/util';
+import { consoleCrumbs, addBreadcrumb as crumb, fork, handle, register as reg, setContext as ctx, setTag as tag, setTags as tags, setUser as user, unregister as unreg, type ScopeHandle } from '@tasalio/core/scope';
+import { baggage, propagates, traceparent } from '@tasalio/core/trace';
+import { attempt, isObj, timer, within, type Props } from '@tasalio/core/util';
 import { VERSION } from './version';
 
 /** Where identity and the unsent queue live: AsyncStorage, an MMKV wrapper or your own. */
@@ -60,6 +60,8 @@ export class MobileClient extends DeviceClient {
   private writing: Promise<unknown> = Promise.resolve();
   /** Storage held a device id when it was read. */
   private known = false;
+  /** The app is in the background, where what it captures extends no session (spec section 4.5). */
+  away = false;
 
   /**
    * `info` is the device's context, read again when it may have changed. `front` settles when the app next comes
@@ -108,6 +110,10 @@ export class MobileClient extends DeviceClient {
     this.ready = this.loaded
       .then(() => remoteConfig(this, (url) => this.fetch(url, { headers: { Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` } })))
       .then(() => undefined, () => undefined);
+  }
+
+  active(): boolean {
+    return !this.away;
   }
 
   /**
@@ -276,9 +282,10 @@ export const network = (): Integration =>
     onRequest((req) => {
       if (req.url.startsWith(c.o.host) || /:8081\//.test(req.url)) return;
       const url = reduceUrl(req.url);
-      const ids = c.actor();
+      const ids = c.who(false);
+      const bag = baggage({ device_id: ids.device_id, session_id: ids.session_id });
       return {
-        headers: propagates(req.url, c.targets) ? { traceparent: traceparent(c.page.trace, hex(8)), baggage: baggage('', { device_id: ids.device_id, session_id: ids.session_id }), ...(c.page.trace.ts ? { tracestate: c.page.trace.ts } : {}) } : undefined,
+        headers: propagates(req.url, c.targets) ? { traceparent: traceparent(c.page.trace), ...(bag ? { baggage: bag } : {}), ...(c.page.trace.ts ? { tracestate: c.page.trace.ts } : {}) } : undefined,
         done: (status, ms) => crumb(c, c.page, { category: 'fetch', type: 'http', level: status === 0 || status >= 400 ? 'error' : 'info', data: { method: req.method, url, status_code: status, duration_ms: ms } }),
       };
     }),
@@ -347,7 +354,7 @@ export function screen(name: string, properties?: Record<string, unknown>): void
     const shown = link ? reduceUrl(name, reducePage) : name;
     crumb(c, c.page, { category: 'navigation', data: { from: c.screen, to: shown } });
     c.screen = c.page.route = shown;
-    c.page.trace = sample(newTrace(), c.o.tracesSampleRate);
+    c.retrace();
     coreTrack(c, '$screen', { ...(link ? campaign(name) : {}), ...(isObj(properties) ? properties : {}), $screen_name: shown }, undefined, true);
   });
 }
@@ -415,8 +422,8 @@ const later = (fn: (c: MobileClient) => Promise<boolean>): Promise<boolean> => {
 };
 export const flush = (timeoutMs?: number): Promise<boolean> => later((c) => c.flush(timeoutMs));
 export const close = (timeoutMs?: number): Promise<boolean> => later((c) => c.close(timeoutMs));
-export const getDeviceId = (): string | undefined => get()?.actor().device_id;
-export const getSessionId = (): string | undefined => get()?.actor().session_id;
+export const getDeviceId = (): string | undefined => get()?.who(false).device_id;
+export const getSessionId = (): string | undefined => get()?.who(false).session_id;
 export const getReplayId = (): undefined => undefined;
 
 /**

@@ -76,6 +76,7 @@ export const unregister = /* @__PURE__ */ op('unregister', (c, s, key: unknown) 
   c.changed(s);
 });
 
+let crumbing = false;
 export const addBreadcrumb = /* @__PURE__ */ op('addBreadcrumb', (c, s, crumb: unknown) => {
   if (!isObj(crumb)) return c.log.warn('addBreadcrumb: needs an object');
   let b: unknown = {
@@ -88,7 +89,14 @@ export const addBreadcrumb = /* @__PURE__ */ op('addBreadcrumb', (c, s, crumb: u
   };
   const hook = c.o.beforeBreadcrumb;
   if (hook) {
-    b = hook(b as Breadcrumb);
+    // A crumb the hook itself makes, such as a console line it writes, would call it again without end.
+    if (crumbing) return;
+    crumbing = true;
+    try {
+      b = hook(b as Breadcrumb);
+    } finally {
+      crumbing = false;
+    }
     if (!isObj(b)) return;
   }
   s.crumbs.push(b as Breadcrumb);

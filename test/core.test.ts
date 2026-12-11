@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Core, traits as sendTraits } from '../packages/core/src/client';
+import { readFileSync } from 'node:fs';
+import { Core, SPEC, traits as sendTraits } from '../packages/core/src/client';
 import { decide, held, retryAfter } from '../packages/core/src/decide';
 import { isHtml } from '../packages/core/src/http';
 import { Dispatcher, type DispatcherOptions, type Reply, type Send } from '../packages/core/src/dispatcher';
 import { Log } from '../packages/core/src/log';
-import { capture, installNoise, parseStack, type Exception } from '../packages/core/src/errors';
+import { capture, exceptions, installNoise, parseStack, type Exception } from '../packages/core/src/errors';
 import * as L from '../packages/core/src/limits';
 import { newScope, newTrace } from '../packages/core/src/scope';
 import { sample } from '../packages/core/src/trace';
@@ -77,6 +78,18 @@ describe('privacy.json', () => {
   };
   for (const c of (privacy.cases as Case[]).filter((c) => c['kind'] !== 'headers'))
     fixture(String(c['name']), () => expect(reduce[String(c['kind'])]!(String(c['in']), c)).toBe(c['out'] ?? c['filtered']));
+});
+
+describe('exceptions', () => {
+  it('walks every error of an AggregateError depth first, each with its cause', () => {
+    const agg = new AggregateError([new Error('a', { cause: new Error('a cause') }), new Error('b')], 'all', { cause: new Error('agg cause') });
+    expect(exceptions(agg).list.map((e) => e.value)).toEqual(['all', 'agg cause', 'a', 'a cause', 'b']);
+  });
+  it('a rejected Event says what happened, and an ErrorEvent is its error', () => {
+    expect(exceptions(new Event('error')).list[0]).toMatchObject({ type: 'Event', value: 'Rejected with an Event: error' });
+    const inner = new Error('inner');
+    expect(exceptions(Object.assign(new Event('error'), { error: inner })).list[0]!.value).toBe('inner');
+  });
 });
 
 describe('stacks.json', () => {
@@ -230,6 +243,11 @@ describe('contracts', () => {
     expect(L.BROWSER_NOISE.map(String)).toEqual(filter.browserNoisePatterns);
     expect(L.SENSITIVE).toEqual(keys.keys);
     expect(L.BOTS).toEqual(bots.substrings);
+  });
+  it('$spec is the vendored spec version, and every tasalio-spec.json implements it', () => {
+    const vendored = readFileSync(new URL('../spec/VERSION', import.meta.url), 'utf8').trim();
+    expect(SPEC).toBe(vendored);
+    for (const f of ['../tasalio-spec.json', '../packages/node/tasalio-spec.json', '../packages/react-native/tasalio-spec.json']) expect(JSON.parse(readFileSync(new URL(f, import.meta.url), 'utf8')).spec).toBe(vendored);
   });
   it('the value patterns are the contract\'s', () => {
     expect(L.REDACT.map(([re, replace, check]) => ({ pattern: re.source, flags: re.flags.replace('g', ''), replace, ...(check ? { check } : {}) }))).toEqual(

@@ -46,7 +46,7 @@ export function luhn(text: string): boolean {
   return digits.length >= 13 && digits.length <= 19 && sum % 10 === 0;
 }
 const CHECKS: Record<RedactCheck, (m: string, groups: string[], at: number, text: string) => boolean> = {
-  credential: (_m, groups) => /[0-9._~+/=-]/.test(groups[1] ?? ''),
+  credential: (_m, [, g = '']) => /[0-9._~+/=-]/.test(g) || (/[A-Z]/.test(g.slice(1)) && /[a-z]/.test(g)),
   luhn: (m, _groups, at, text) => !/\d\.$/.test(text.slice(0, at)) && !/^\.\d/.test(text.slice(at + m.length)) && luhn(m),
   iban_mod97: (m) => {
     const s = m.replace(/ /g, '');

@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, unlinkSync, readdirSync, rename
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
+import http2 from 'node:http2';
 import { isMainThread, threadId } from 'node:worker_threads';
 import { Writable } from 'node:stream';
 import { formatWithOptions } from 'node:util';
@@ -16,8 +17,10 @@ import type { Fetch } from '@tasalio/core/http';
 import { MAX_AGE_MS, MAX_DEPTH, MAX_STRING } from '@tasalio/core/limits';
 import type { Integration } from '@tasalio/core/options';
 import type { Scope } from '@tasalio/core/scope';
+import { mergeBaggage } from '@tasalio/core/trace';
 import { cut, isObj, now, str, within, type Props } from '@tasalio/core/util';
 import { api, drain, flushIfServerless as flushAfter, ServerClient, waitUntil, wrapper, type MonitorConfig, type ServerOptions } from './server';
+export { isServerError } from './server';
 
 export type { ServerOptions as NodeOptions, SpanOptions, LogLevel, Handler, Wrap, MonitorConfig, CheckInOptions, Heartbeat } from './server';
 export type { Breadcrumb, CommonOptions, Integration, Pattern, TasalioEvents } from '@tasalio/core/options';
@@ -53,58 +56,111 @@ export interface Options extends ServerOptions {
 
 const NODE = !('bun' in process.versions) && !('deno' in process.versions);
 
+type Emitter = { emit: (...a: unknown[]) => boolean };
+
+/** The servers whose `request` event a request arrives by: `http`, `https`, and `http2`'s compatibility API, plain and secure. */
+function servers(): Emitter[] {
+  const protos: Emitter[] = [http.Server.prototype, https.Server.prototype] as unknown as Emitter[];
+  for (const make of [http2.createServer, http2.createSecureServer]) {
+    try {
+      protos.push(Object.getPrototypeOf(make()) as Emitter);
+    } catch {
+      // a runtime without this http2 server
+    }
+  }
+  return protos;
+}
+
 /**
  * Incoming requests get their own scope and a SERVER span; outgoing `fetch`, `http` and `https` requests a
- * CLIENT span and, to targets, the trace. On Vercel each response hands its flush to `waitUntil`.
+ * CLIENT span and, to targets, the trace. On Vercel and Netlify each response hands its flush to `waitUntil`.
  */
 export const httpIntegration = (): Integration => ({
   name: 'http',
   setup: ((c: ServerClient) => {
-    const proto = http.Server.prototype as unknown as { emit: (...a: unknown[]) => boolean };
-    const emit = proto.emit;
-    proto.emit = function (this: unknown, event: unknown, req?: http.IncomingMessage, res?: http.ServerResponse) {
-      if (event !== 'request' || !req || !res || G.__tasalio_node__ !== c || c.closed) return emit.apply(this, arguments as never);
-      return c.request({ method: req.method ?? 'GET', url: req.url ?? '/', headers: (n) => req.headers[n], all: () => Object.entries(req.headers) }, (finish) => {
-        c.guard('http', () => {
-          const scope = c.scope();
-          // Express matches the route after this point, so the scope reads it when a record is built.
-          const r = req as { route?: { path?: unknown }; baseUrl?: string };
-          let own: string | undefined;
-          Object.defineProperty(scope, 'route', {
-            enumerable: true,
-            get: () => own ?? (typeof r.route?.path === 'string' ? `${r.baseUrl ?? ''}${r.route.path}` : undefined),
-            set: (v: string | undefined) => void (own = v),
-          });
-          // Listeners a body reader adds to req and res run in the request's scope, not the socket's.
-          for (const e of [req, res] as { emit: (...a: unknown[]) => boolean }[]) {
-            const original = e.emit;
-            e.emit = function (this: unknown, ...a: unknown[]) {
-              return c.als!.run(scope, () => original.apply(this, a));
-            };
-          }
-          const closed = new Promise((r) => res.once('close', r));
-          const later = waitUntil();
-          if (later && c.d) {
-            c.d.timers = false;
-            later(closed.then(() => drain(c)));
-          }
-        });
-        const done = () => finish(res.statusCode);
-        res.once('finish', done);
-        res.once('close', done);
-        return emit.apply(this, arguments as never);
-      });
-    } as typeof proto.emit;
+    const patched = servers().flatMap((proto): [Emitter, Emitter['emit'], boolean][] => {
+      const emit = proto.emit;
+      const own = Object.hasOwn(proto, 'emit');
+      try {
+        proto.emit = handle(c, emit);
+        return [[proto, emit, own]];
+      } catch {
+        // a frozen emit stays as it is
+        return [];
+      }
+    });
     const off = NODE ? channels(c) : patchFetch(c);
     return () => {
-      proto.emit = emit;
+      for (const [proto, emit, own] of patched) {
+        if (own) proto.emit = emit;
+        else delete (proto as Partial<Emitter>).emit;
+      }
       off();
     };
   }) as Integration['setup'],
 });
 
+/** A server's `emit`, with each `request` run in a scope of its own. */
+function handle(c: ServerClient, emit: Emitter['emit']): Emitter['emit'] {
+  return function (this: unknown, event: unknown, req?: http.IncomingMessage, res?: http.ServerResponse): boolean {
+    if (event !== 'request' || !req || !res || G.__tasalio_node__ !== c || c.closed) return emit.apply(this, arguments as never);
+    return c.request({ method: req.method ?? 'GET', url: req.url ?? '/', headers: (n) => req.headers[n], all: () => Object.entries(req.headers) }, (finish) => {
+      c.guard('http', () => {
+        const scope = c.scope();
+        // Express matches the route after this point, so the scope reads it when a record is built.
+        const r = req as { route?: { path?: unknown }; baseUrl?: string };
+        let own: string | undefined;
+        Object.defineProperty(scope, 'route', {
+          enumerable: true,
+          get: () => own ?? (typeof r.route?.path === 'string' ? `${r.baseUrl ?? ''}${r.route.path}` : undefined),
+          set: (v: string | undefined) => void (own = v),
+        });
+        // Listeners a body reader adds to req and res run in the request's scope, not the socket's.
+        for (const e of [req, res] as { emit: (...a: unknown[]) => boolean }[]) {
+          const original = e.emit;
+          e.emit = function (this: unknown, ...a: unknown[]) {
+            return c.als!.run(scope, () => original.apply(this, a));
+          };
+        }
+        const closed = new Promise((r) => res.once('close', r));
+        const later = waitUntil();
+        if (later && c.d) {
+          c.d.timers = false;
+          later(closed.then(() => drain(c)));
+        }
+      });
+      const done = () => finish(res.statusCode);
+      res.once('finish', done);
+      res.once('close', done);
+      return emit.apply(this, arguments as never);
+    });
+  } as Emitter['emit'];
+}
+
 type Out = ReturnType<ServerClient['outgoing']>;
-type Undici = { origin: string; path: string; method: string; headers: unknown; addHeader(k: string, v: string): void };
+type Undici = { origin: string; path: string; method: string; headers: string[] | string; addHeader(k: string, v: string): void };
+
+/** Reads header `name` of an undici request, or with `value` sets it in place, so the request never carries it twice. */
+function undiciHeader(r: Undici, name: string, value?: string): string | undefined {
+  const h = r.headers;
+  if (Array.isArray(h)) {
+    for (let i = 0; i < h.length; i += 2)
+      if (String(h[i]).toLowerCase() === name) {
+        if (value === undefined) return String(h[i + 1]);
+        h[i + 1] = value;
+        return value;
+      }
+  } else {
+    const line = new RegExp(`(^|\\r\\n)${name}:[^\\r]*`, 'i');
+    if (line.test(h)) {
+      if (value === undefined) return /:\s*(.*)/.exec(line.exec(h)![0])![1];
+      r.headers = h.replace(line, `$1${name}: ${value}`);
+      return value;
+    }
+  }
+  if (value !== undefined) r.addHeader(name, value);
+  return undefined;
+}
 
 /**
  * Outgoing requests seen through Node's diagnostics channels, so a `fetch` or `http.request` taken before
@@ -112,11 +168,15 @@ type Undici = { origin: string; path: string; method: string; headers: unknown; 
  */
 function channels(c: ServerClient): () => void {
   const live = new WeakMap<object, Out>();
-  const begin = (req: object, url: string, method: string, has: (n: string) => boolean, set: (k: string, v: string) => void) =>
+  const begin = (req: object, url: string, method: string, get: (n: string) => unknown, set: (k: string, v: string) => void) =>
     c.guard('http', () => {
       if (G.__tasalio_node__ !== c || c.closed || c.ingest(url)) return;
       const out = c.outgoing(url, method);
-      for (const [k, v] of Object.entries(out.headers ?? {})) if (k === 'baggage' || !has(k)) set(k, v);
+      const own = get('traceparent') !== undefined;
+      for (const [k, v] of Object.entries(out.headers ?? {})) {
+        if (k === 'baggage') set(k, mergeBaggage(get(k), v));
+        else if (!own) set(k, v);
+      }
       live.set(req, out);
     });
   const end = ({ request, response }: { request: object; response?: { statusCode?: number } }) => {
@@ -124,15 +184,14 @@ function channels(c: ServerClient): () => void {
     live.delete(request);
     if (out) c.guard('http', () => out.done(response?.statusCode ?? 0));
   };
-  const named = (h: unknown, n: string) => (Array.isArray(h) ? h.some((x, i) => i % 2 === 0 && String(x).toLowerCase() === n) : typeof h === 'string' && h.toLowerCase().includes(`${n}:`));
   const subs: [string, (m: never) => void][] = [
-    ['undici:request:create', ({ request: r }: { request: Undici }) => begin(r, `${r.origin}${r.path}`, r.method, (n) => named(r.headers, n), (k, v) => r.addHeader(k, v))],
+    ['undici:request:create', ({ request: r }: { request: Undici }) => begin(r, `${r.origin}${r.path}`, r.method, (n) => undiciHeader(r, n), (k, v) => undiciHeader(r, k, v))],
     ['undici:request:headers', end],
     ['undici:request:error', end],
     [
       'http.client.request.created',
       ({ request: r }: { request: http.ClientRequest }) =>
-        begin(r, `${r.protocol}//${r.getHeader('host') ?? r.host}${r.path}`, r.method, (n) => r.hasHeader(n), (k, v) => r.setHeader(k, k === 'baggage' && r.getHeader(k) ? `${r.getHeader(k)},${v}` : v)),
+        begin(r, `${r.protocol}//${r.getHeader('host') ?? r.host}${r.path}`, r.method, (n) => r.getHeader(n), (k, v) => r.setHeader(k, v)),
     ],
     ['http.client.response.finish', end],
     ['http.client.request.error', end],
@@ -154,7 +213,11 @@ function patchFetch(c: ServerClient): () => void {
       out = c.ingest(url) ? undefined : c.outgoing(url, (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase());
       if (out?.headers) {
         const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-        for (const [k, v] of Object.entries(out.headers)) headers.set(k, k === 'baggage' && headers.get(k) ? `${headers.get(k)},${v}` : v);
+        const own = headers.has('traceparent');
+        for (const [k, v] of Object.entries(out.headers)) {
+          if (k === 'baggage') headers.set(k, mergeBaggage(headers.get(k), v));
+          else if (!own) headers.set(k, v);
+        }
         next = { ...init, headers };
       }
     } catch {
@@ -183,7 +246,8 @@ export const processIntegration = (): Integration => ({
     if (!isMainThread) return;
     const mode = rejectionMode();
     const ours = new Set<unknown>();
-    const others = (event: string) => process.listeners(event as 'exit').some((l) => !ours.has(l));
+    // Node's domain module puts its own first in line once another is added; it handles nothing.
+    const others = (event: string) => process.listeners(event as 'exit').some((l) => !ours.has(l) && l.name !== 'domainUncaughtExceptionClear');
     let dying = false;
     let raised: unknown;
     const die = (error: unknown) => {
@@ -204,9 +268,10 @@ export const processIntegration = (): Integration => ({
       capture(c, reason, { handled: false, mechanism: 'unhandledRejection', level: fatal ? 'fatal' : 'error' });
       // In strict mode Node raised it already; a listener of the app's own decides.
       if (mode === 'strict' || others('unhandledRejection')) return;
-      if (mode === 'warn-with-error-code') {
-        console.error(reason);
-        process.exitCode = 1;
+      if (mode === 'warn' || mode === 'warn-with-error-code') {
+        // The warning Node prints when no listener handled it.
+        process.emitWarning(reason instanceof Error ? (reason.stack ?? String(reason)) : String(reason), 'UnhandledPromiseRejectionWarning');
+        if (mode === 'warn-with-error-code') process.exitCode = 1;
       } else if (mode === 'throw') {
         // With no listener Node raises it as an uncaught exception; ours is one, so we raise it.
         if (!others('uncaughtException')) return die(reason);
@@ -214,14 +279,15 @@ export const processIntegration = (): Integration => ({
         (process.emit as (...a: unknown[]) => boolean)('uncaughtException', reason, 'unhandledRejection');
       }
     };
-    const onExit = () => void c.close();
+    // The loop ran dry, which more work may still follow: send what is queued, and stay open.
+    const onExit = () => void (c.d?.size && c.flush());
     // Registered once, so by now it is gone: with no listener of the app's the signal is raised again and does its default.
     const onSignal = (signal: NodeJS.Signals) => void within(c.flush(), process.env['VERCEL'] ? 200 : c.o.shutdownTimeoutMs, false).then(() => process.listenerCount(signal) || process.kill(process.pid, signal));
     ours.add(onException).add(onRejection);
     process.on('uncaughtException', onException);
     process.on('unhandledRejection', onRejection);
     const signals = c.o['handleSignals'] === false ? [] : (['SIGTERM', 'SIGINT'] as const);
-    if (signals.length) process.once('beforeExit', onExit);
+    if (signals.length) process.on('beforeExit', onExit);
     for (const s of signals) process.once(s, onSignal);
     return () => {
       process.off('uncaughtException', onException);
@@ -410,7 +476,7 @@ const held = <T>(p: Promise<T>): Promise<T> => {
 function create(options: Options | undefined, defaults: Integration[]): ServerClient {
   const c = new NodeClient(options, new AsyncLocalStorage<Scope>(), defaults, 'tasalio-node', NODE ? { fetch: nodeFetch(), zip } : { zip });
   if (!c.d) return c;
-  void c.configure();
+  void c.configure(true);
   const lines = c.o['sourceContextLines'] ?? c.o['contextLines'];
   if (lines !== 0) sourceContext(c, typeof lines === 'number' ? lines : 5);
   if (typeof c.o['spool'] === 'string') spool(c, c.o['spool']);
@@ -436,7 +502,7 @@ export function createClient(options?: Options) {
 
 export const {
   track, identify, setTraits, unsetTraits, captureException, captureMessage, setUser, setTag, setTags, setContext, register, registerOnce, unregister,
-  addBreadcrumb, reset, withScope, enterScope, scopeFromRequest, startSpan, logger, checkIn, withHeartbeat, startHeartbeat, flush, close,
+  addBreadcrumb, reset, withScope, enterScope, scopeFromRequest, traceMeta, startSpan, logger, checkIn, withHeartbeat, startHeartbeat, flush, close,
 } = api(get);
 export const getClient = (): ServerClient | undefined => G.__tasalio_node__;
 
@@ -454,10 +520,15 @@ export function flushIfServerless(context?: { waitUntil?(p: Promise<unknown>): v
   return flushAfter(G.__tasalio_node__, [context]);
 }
 
-/** AWS Lambda: each invocation in its own scope, its error reported, its records flushed before it returns. */
+/**
+ * AWS Lambda: each invocation in its own scope, continuing the trace and identity of an HTTP event's headers
+ * (API Gateway, a function URL, an ALB), its error reported, its records flushed before it returns.
+ */
 export function wrapHandler<E, C, R>(handler: (event: E, context: C) => R | Promise<R>): (event: E, context: C) => Promise<R> {
   return (event, context) =>
     enterScope(async () => {
+      const headers = (event as { headers?: unknown } | null)?.headers;
+      if (isObj(headers)) scopeFromRequest({ headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v as string])) });
       try {
         return await handler(event, context);
       } catch (error) {

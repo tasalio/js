@@ -70,8 +70,16 @@ setTimeout(() => console.log('still alive'), 1500);`;
         const args = mode ? [`--unhandled-rejections=${mode}`] : [];
         const [plain, ours] = await Promise.all([run(body, { sdk: false, args }), run(body, { args })]);
         expect(ours.code).toBe(plain.code);
-        for (const line of ['still alive', 'app listener']) expect(ours.out.includes(line), line).toBe(plain.out.includes(line));
+        for (const line of ['still alive', 'app listener', ...(mode.startsWith('warn') ? ['UnhandledPromiseRejectionWarning'] : [])]) expect(ours.out.includes(line), line).toBe(plain.out.includes(line));
       });
+
+  it('with node:domain loaded, an uncaught exception still ends the process, as it would without us', async () => {
+    const body = `import 'node:domain';
+setTimeout(() => { throw new Error('boom'); }, 10);
+setTimeout(() => console.log('still alive'), 1500);`;
+    const [plain, ours] = await Promise.all([run(body, { sdk: false }), run(body)]);
+    expect([ours.code, ours.out.includes('still alive')]).toEqual([plain.code, false]);
+  });
 
   it('an app uncaughtException listener keeps the process alive, as it would without us', async () => {
     const body = `process.on('uncaughtException', (e) => console.log('app saw', e.message));

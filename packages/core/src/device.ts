@@ -2,7 +2,7 @@ import { Core, type Actor } from './client';
 import type { Category, Entry } from './dispatcher';
 import { MAX_AGE_MS } from './limits';
 import type { CommonOptions } from './options';
-import { newScope, newTrace, type Scope } from './scope';
+import { newScope, newTrace, type Scope, type Trace } from './scope';
 import { sample } from './trace';
 import { validId } from './traits';
 import { attempt, isObj, mono, now, timer, uuid, type Props } from './util';
@@ -49,6 +49,10 @@ export abstract class DeviceClient extends Core {
   /** Identity as last read from storage: the capture path reads memory only (spec section 27). */
   private did?: string;
   private ses = '';
+  /** The session the page's trace belongs to. */
+  private sid?: string;
+  /** What a server-rendered page handed over in its meta tags: the trace to continue, and the device and session when none is stored (spec section 4.4). */
+  seed?: { trace?: Trace; device?: string; session?: string };
   /** Persisted queue segments: number to how many of its records are still queued. */
   private segs = new Map<number, number>();
   private dead: number[] = [];
@@ -133,7 +137,7 @@ export abstract class DeviceClient extends Core {
     const given = this.o['consent'];
     this.consent = stored === '0' ? 'denied' : stored !== '1' && (given === 'pending' || given === 'denied') ? given : 'granted';
     this.was.consent = stored;
-    this.page.trace = sample(newTrace(), this.o.tracesSampleRate);
+    this.retrace(this.seed?.trace);
     this.open();
   }
 
@@ -148,6 +152,9 @@ export abstract class DeviceClient extends Core {
     this.user = validId((this.was.user = this.s.data.get('tsl_uid')));
     this.did = validId(this.s.ids.get('tsl_did'));
     this.ses = this.s.ids.get('tsl_ses') ?? '';
+    const seed = this.seed;
+    if (!this.did && seed?.device) this.s.ids.set('tsl_did', (this.did = seed.device));
+    if (!this.ses && seed?.session) this.s.ids.set('tsl_ses', (this.ses = `${seed.session}.${now()}.${now()}`));
     this.props(this.page.props);
     this.restore();
   }
@@ -202,7 +209,7 @@ export abstract class DeviceClient extends Core {
 
   device(): string | undefined {
     const s = this.s;
-    if (!s || this.o['persistence'] === 'memory') return undefined;
+    if (!s) return undefined;
     if (!this.did) s.ids.set('tsl_did', (this.did = uuid()));
     return this.did;
   }
@@ -210,18 +217,29 @@ export abstract class DeviceClient extends Core {
   /** `tsl_ses` is `<id>.<start>.<last activity>`, shared by every tab; a clock that goes back ends it. */
   session(touch = true): string | undefined {
     const s = this.s;
-    if (!s || this.o['persistence'] === 'memory') return undefined;
+    if (!s) return undefined;
     const t = now();
     const [id, start = 0, last = 0] = this.ses.split('.').map((v, i) => (i ? Number(v) : v)) as [string, number, number];
     const alive = id && t - last < (this.o['sessionTimeoutMs'] as number) && t - start < (this.o['sessionMaxMs'] as number) && t >= last - 1000;
-    if (alive && (!touch || t - last < 5000)) return id;
     const sid = alive ? id : uuid();
-    s.ids.set('tsl_ses', (this.ses = `${sid}.${alive ? start : t}.${t}`));
-    return sid;
+    if (!alive || (touch && t - last >= 5000)) s.ids.set('tsl_ses', (this.ses = `${sid}.${alive ? start : t}.${t}`));
+    // A new session, here, by reset() or in another tab, starts a new trace (spec section 4.4).
+    if (this.sid && sid !== this.sid) this.retrace();
+    return (this.sid = sid);
+  }
+
+  /** A new trace for a page view, screen or session, or the one a server-rendered page continues. */
+  retrace(trace = newTrace()): void {
+    this.page.trace = sample(trace, this.o.tracesSampleRate);
   }
 
   actor(): Actor {
-    return this.who(true);
+    return this.who(this.active());
+  }
+
+  /** Whether the person is here, so what is captured now counts as activity: a hidden page or a backgrounded app extends no session (spec section 4.5). */
+  active(): boolean {
+    return true;
   }
 
   /** `touch: false` reads the ids without counting as activity, for what polls rather than acts. */
@@ -267,13 +285,23 @@ export abstract class DeviceClient extends Core {
     this.emit('reset');
   }
 
-  /** An opt-out reaches what is already queued: no record carrying identity leaves, retries included. */
+  /**
+   * An opt-out reaches what is already queued, retries included: events and identifies that carry identity are dropped,
+   * and errors lose their identity, or are dropped where errors are not sent (spec section 17).
+   */
   forget(): void {
     const d = this.d;
     if (!d) return;
-    const gone = d.routes.flatMap((r) => r.q).filter((e) => attempt(() => ['user_id', 'device_id', 'session_id'].some((k) => k in JSON.parse(e.s)), true));
-    d.remove(gone);
-    for (const e of gone) d.count('consent', e.c);
+    const ids = ['user_id', 'device_id', 'session_id'];
+    for (const e of d.routes.flatMap((r) => r.q)) {
+      const r = attempt(() => JSON.parse(e.s) as Props, null);
+      if (r && !ids.some((k) => k in r)) continue;
+      d.remove([e]);
+      if (r && e.c === 'error' && this.allowed('error')) {
+        for (const k of ids) delete r[k];
+        d.push('error', JSON.stringify(r));
+      } else d.count('consent', e.c);
+    }
   }
 
   changed(scope: Scope): void {

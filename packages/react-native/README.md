@@ -12,7 +12,8 @@ AsyncStorage is an optional peer: the SDK keeps identity and unsent records in i
 // app/_layout.tsx (EXPO_PUBLIC_TASALIO_KEY = the public key; never put the secret key in an app)
 import { init } from '@tasalio/react-native';
 import { useTasalioScreens } from '@tasalio/react-native/expo-router';
-init();
+// Expo inlines EXPO_PUBLIC_* in the app's own files, never inside a package: pass it from here.
+init({ key: process.env.EXPO_PUBLIC_TASALIO_KEY, release: process.env.EXPO_PUBLIC_TASALIO_RELEASE });
 
 export default function Layout() {
   useTasalioScreens();
@@ -43,7 +44,7 @@ Without `storage`, the SDK uses `@react-native-async-storage/async-storage` if y
 
 ## Releases and source maps
 
-The release is `EXPO_PUBLIC_TASALIO_RELEASE` if set, else `<version>+<build>` from `expo-application`: the same name `@tasalio/cli` uploads maps under from its Xcode, Gradle and Expo hooks. An EAS Update keeps the release; its update id is in the context, and its frames resolve by debug id. In a bare app without `expo-application`, JavaScript cannot read the build number: pass it, `init({ release: '1.4.0+57' })`, matching `CFBundleShortVersionString+CFBundleVersion` on iOS and `versionName+versionCode` on Android. If you set `TASALIO_RELEASE` for the CLI, set `EXPO_PUBLIC_TASALIO_RELEASE` to the same value. Expo Go has no release.
+The release is the `release` you pass, else `<version>+<build>` from `expo-application`: the same name `@tasalio/cli` uploads maps under from its Xcode, Gradle and Expo hooks. An EAS Update keeps the release; its update id is in the context, and its frames resolve by debug id. In a bare app without `expo-application`, JavaScript cannot read the build number: pass it, `init({ release: '1.4.0+57' })`, matching `CFBundleShortVersionString+CFBundleVersion` on iOS and `versionName+versionCode` on Android. If you set `TASALIO_RELEASE` for the CLI, pass the same value as `release`, as above. Expo Go has no release.
 
 Wrap the Metro config with `withTasalioMetro` from `@tasalio/cli/metro` and add `"plugins": ["@tasalio/cli"]` to `app.json` (or the CLI's Xcode and Gradle hooks in a bare app): every release bundle then carries a debug id and its map is uploaded. For `expo export` (EAS Update): `npx @tasalio/cli sourcemaps upload --bundle <bundle> --bundle-sourcemap <map> --release <version>+<build>`.
 

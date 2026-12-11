@@ -14,12 +14,14 @@ vi.mock('@tasalio/node/edge', () => node);
 const otel = vi.hoisted(() => ({ registerOTel: vi.fn(), OTLPHttpJsonTraceExporter: vi.fn(function (this: { config: unknown }, config: unknown) { this.config = config; }) }));
 vi.mock('@vercel/otel', () => otel);
 
-const browser = vi.hoisted(() => ({ getClient: vi.fn(() => ({})), page: vi.fn(), captureException: vi.fn(), init: vi.fn() }));
+const navigated = vi.hoisted(() => vi.fn());
+const browser = vi.hoisted(() => ({ getClient: vi.fn(() => ({ navigated })), page: vi.fn(), captureException: vi.fn(), init: vi.fn() }));
+vi.mock('react', () => ({ useEffect: (fn: () => void) => fn() }));
 vi.mock('@tasalio/browser', () => browser);
 
 import { onRequestError, register, tunnel, withTasalio } from '../src/index';
 import { register as registerOtel } from '../src/otel';
-import { onRouterTransitionStart, reportPagesError } from '../src/client';
+import { onRouterTransitionStart, reportPagesError, useReportError } from '../src/client';
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -182,10 +184,17 @@ describe('client', () => {
     vi.stubGlobal('requestAnimationFrame', (fn: () => void) => frames.push(fn));
     onRouterTransitionStart('/a');
     onRouterTransitionStart('/b');
-    expect(browser.page).not.toHaveBeenCalled();
+    expect(navigated).not.toHaveBeenCalled();
     location.pathname = '/b';
     frames.splice(0).forEach((f) => f());
-    expect(browser.page).toHaveBeenCalledOnce();
+    expect(navigated).toHaveBeenCalledOnce();
+  });
+
+  it('useReportError leaves an error with a digest to the server, which reported it', () => {
+    useReportError(Object.assign(new Error('server'), { digest: '123' }));
+    expect(browser.captureException).not.toHaveBeenCalled();
+    useReportError(new Error('client'));
+    expect(browser.captureException).toHaveBeenCalledOnce();
   });
 
   it('reports what the browser rendered _error for, not 404s or the server', () => {
@@ -196,7 +205,7 @@ describe('client', () => {
     expect(browser.captureException).not.toHaveBeenCalled();
     const err = new Error('client');
     reportPagesError({ err });
-    expect(browser.captureException).toHaveBeenCalledWith(err, { handled: false, mechanism: 'framework', tags: undefined });
+    expect(browser.captureException).toHaveBeenCalledWith(err, { handled: false, mechanism: 'framework' });
   });
 });
 
@@ -205,7 +214,7 @@ describe('tunnel', () => {
     new Request('https://shop.example/t/v1/batch?other=1&compression=gzip&_k=tsl_pk_x', {
       method: 'POST',
       body: 'gz',
-      headers: { cookie: 'session=secret', authorization: 'Bearer tsl_pk_x', 'content-type': 'text/plain', 'content-encoding': 'gzip', 'x-forwarded-for': '1.2.3.4', referer: 'https://shop.example/account' },
+      headers: { cookie: 'session=secret', authorization: 'Bearer tsl_pk_x', 'content-type': 'text/plain', 'content-encoding': 'gzip', 'x-forwarded-for': '1.2.3.4, 10.0.0.1', 'user-agent': 'Mozilla/5.0', referer: 'https://shop.example/account' },
     });
 
   it('withTasalio adds no rewrite: a rewrite would forward the visitor cookies', () => {
@@ -215,13 +224,13 @@ describe('tunnel', () => {
     expect(config.env).toEqual({ TASALIO_TUNNEL_ROUTE: '/t', TASALIO_TUNNEL_HOST: 'https://in.example' });
   });
 
-  it('forwards the body, its type and encoding and the key, never cookies, other headers or other parameters', async () => {
+  it('forwards the body, its type and encoding, the key and the visitor\'s address and user agent, never cookies, other headers or other parameters', async () => {
     const upstream = vi.fn(async (_url: string, _init: RequestInit) => new Response('{"ok":1}', { status: 202, headers: { 'content-type': 'application/json', 'set-cookie': 'a=b', 'retry-after': '5' } }));
     vi.stubGlobal('fetch', upstream);
     const res = await tunnel({ host: 'https://in.example/' }).POST(request());
     const [url, init] = upstream.mock.calls[0]!;
     expect(url).toBe('https://in.example/v1/batch?_k=tsl_pk_x&compression=gzip');
-    expect(Object.fromEntries(new Headers(init.headers))).toEqual({ authorization: 'Bearer tsl_pk_x', 'content-type': 'text/plain', 'content-encoding': 'gzip' });
+    expect(Object.fromEntries(new Headers(init.headers))).toEqual({ authorization: 'Bearer tsl_pk_x', 'content-type': 'text/plain', 'content-encoding': 'gzip', 'user-agent': 'Mozilla/5.0', 'x-tasalio-client-ip': '1.2.3.4' });
     expect(new TextDecoder().decode(init.body as ArrayBuffer)).toBe('gz');
     expect([res.status, await res.text(), res.headers.get('retry-after'), res.headers.get('set-cookie')]).toEqual([202, '{"ok":1}', '5', null]);
   });

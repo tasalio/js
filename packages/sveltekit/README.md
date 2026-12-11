@@ -29,7 +29,7 @@ With a `handle` of your own, compose them: `export const handle = sequence(tasal
 
 Unexpected errors from loads, endpoints, actions and rendering are reported on both sides (not `error(4xx)`, redirects or not-found) and still logged as SvelteKit would. Each server request gets its own scope with the page's trace and visitor, and a span named by its route id (`GET /users/[id]`); every page view, event and error carries the route id as `$route`. Server code imports `logger`, `startSpan`, `track` and the rest of `@tasalio/node` from `@tasalio/sveltekit`; browser code imports `track`, `identify` and the rest of `@tasalio/browser` from `@tasalio/sveltekit/client`.
 
-On Node adapters (`adapter-node`, Vercel's and Netlify's Node functions) everything works with `init` alone, and serverless functions flush through `waitUntil`. On `adapter-cloudflare` the edge build is loaded by its export conditions, the key comes from `TASALIO_KEY` in `process.env` (`nodejs_compat`), and each request flushes through `platform.ctx.waitUntil`.
+On Node adapters (`adapter-node`, Vercel's and Netlify's Node functions) everything works with `init` alone, and serverless functions flush through `waitUntil`. On `adapter-cloudflare` the edge build is loaded by its export conditions, the key comes from `TASALIO_KEY` in `process.env` (`nodejs_compat`) or, when that has none, the Workers env binding, with the client starting on the first request; and each request flushes through `platform.ctx.waitUntil`.
 
 ## Session replay and web vitals
 

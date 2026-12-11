@@ -54,20 +54,15 @@ export function useRoute(template: string | undefined): void {
   useEffect(() => route(template), [template, path]);
 }
 
-function route(template: string | undefined): void {
-  const c = getClient();
-  if (!c) return;
-  c.routed = true;
-  c.page.route = template || undefined;
-  c.view ? c.view('route') : api.page();
-}
+const route = (template: string | undefined): void => getClient()?.navigated(template);
 
 /** React Router data routers (`createBrowserRouter`): page views by route pattern, such as `/teams/:id`. */
 export function reactRouter(router: { state: RouterState; subscribe(fn: (state: RouterState) => void): () => void }): () => void {
   type Match = { route: { path?: string } };
   const send = (state: RouterState) => {
     if (state.navigation?.state && state.navigation.state !== 'idle') return;
-    const path = (state.matches as Match[]).map((m) => m.route.path ?? '').filter(Boolean).join('/').replace(/\/+/g, '/');
+    // A child's absolute path is the whole path, not a segment under its parent's.
+    const path = (state.matches as Match[]).reduce((at, m) => (m.route.path?.startsWith('/') ? m.route.path : m.route.path ? `${at}/${m.route.path}` : at), '').replace(/\/+/g, '/');
     route(path.startsWith('/') ? path : `/${path}`);
   };
   send(router.state);

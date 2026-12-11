@@ -1,3 +1,5 @@
+import { mergeBaggage } from './trace';
+
 /**
  * One wrapper each around fetch, XMLHttpRequest and the history API, shared by every integration.
  * A wrapper calls the original with the original arguments and returns what it returned (spec section 21).
@@ -93,8 +95,8 @@ function patch(): void {
             const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
             const own = headers.has('traceparent');
             for (const [k, v] of Object.entries(extra.headers)) {
-              if (own && k !== 'baggage') continue;
-              headers.set(k, k === 'baggage' && headers.get(k) ? `${headers.get(k)},${v}` : v);
+              if (k === 'baggage') headers.set(k, mergeBaggage(headers.get(k), v));
+              else if (!own) headers.set(k, v);
             }
             next = { ...init, headers };
           }
@@ -124,11 +126,14 @@ function patch(): void {
   const info = new WeakMap<XMLHttpRequest, Outgoing>();
   // Requests whose app set its own traceparent: a second one would merge into an invalid header.
   const traced = new WeakSet<XMLHttpRequest>();
+  // The app's own baggage, set at send merged with the SDK's: XMLHttpRequest joins a header set twice into one list.
+  const bags = new WeakMap<XMLHttpRequest, string>();
   try {
     proto.open = function (this: XMLHttpRequest, method: string, url: string | URL) {
       try {
         info.set(this, { method: String(method).toUpperCase(), url: String(url) });
         traced.delete(this);
+        bags.delete(this);
       } catch {
         // unreadable arguments are the platform's to refuse
       }
@@ -136,9 +141,11 @@ function patch(): void {
       return open.apply(this, arguments as never);
     } as typeof proto.open;
     if (typeof setHeader === 'function')
-      proto.setRequestHeader = function (this: XMLHttpRequest, name: string) {
+      proto.setRequestHeader = function (this: XMLHttpRequest, name: string, value: string) {
         try {
-          if (String(name).toLowerCase() === 'traceparent') traced.add(this);
+          const n = String(name).toLowerCase();
+          if (n === 'traceparent') traced.add(this);
+          if (n === 'baggage' && this.readyState === 1 && info.has(this)) return void bags.set(this, bags.has(this) ? `${bags.get(this)},${value}` : String(value));
         } catch {
           // an unreadable name is the platform's to refuse
         }
@@ -150,7 +157,11 @@ function patch(): void {
       if (req) {
         try {
           const { headers, done } = run(req);
-          for (const [k, v] of Object.entries(headers)) if (!traced.has(this) || k === 'baggage') setHeader.call(this, k, v);
+          const app = bags.get(this);
+          const bag = headers['baggage'] === undefined ? app : mergeBaggage(app, headers['baggage']);
+          delete headers['baggage'];
+          if (bag !== undefined) setHeader.call(this, 'baggage', bag);
+          for (const [k, v] of Object.entries(headers)) if (!traced.has(this)) setHeader.call(this, k, v);
           const started = Date.now();
           if (done.length) this.addEventListener('loadend', () => finish(done, this.status, started));
         } catch {

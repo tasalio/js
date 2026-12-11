@@ -72,7 +72,7 @@ describe('node fixtures', () => {
     for (const k of Object.keys(process.env)) if (!(k in env)) delete process.env[k];
   });
 
-  for (const s of scenarios(['common', 'server', 'otlp', 'heartbeats', 'scheduler', 'config'])) {
+  for (const s of scenarios(spec.capabilities)) {
     (notApplicable(s) ? it.skip : it)(s.name, async () => {
       const ingest = new Ingest(s.respond, { body: s.config, status: s.configStatus, lib: 'tasalio-node' });
       if (has(s.steps, ['signal', 'crash'])) return check(s.expect ?? {}, ingest, { logged: [], exitCode: await inProcess(s, ingest) });
@@ -150,7 +150,7 @@ describe('node fixtures', () => {
           case 'hostFetch': {
             // Node's fetch announces each request on undici's diagnostics channels; this is that contract.
             const url = new URL(String(a[0]));
-            const request = { origin: url.origin, path: url.pathname + url.search, method: 'GET', headers: [] as string[], addHeader: (k: string, v: string) => request.headers.push(k, v) };
+            const request = { origin: url.origin, path: url.pathname + url.search, method: 'GET', headers: Object.entries((a[1] as Record<string, string>) ?? {}).flat(), addHeader: (k: string, v: string) => request.headers.push(k, v) };
             dc.channel('undici:request:create').publish({ request });
             const headers = new Headers();
             for (let i = 0; i < request.headers.length; i += 2) headers.append(request.headers[i]!, request.headers[i + 1]!);

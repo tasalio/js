@@ -63,7 +63,7 @@ export function track<N extends EventName>(name: N, properties?: EventProps<N>, 
 /** A page view sent by hand, for routers the SDK cannot see. */
 export function page(): void {
   const c = get();
-  c?.guard('page', () => (c.view ? (c.routed = true, c.view('manual')) : coreTrack(c, '$pageview', {}, undefined, true)));
+  c?.guard('page', () => (c.view ? (c.routed = true, c.view('manual')) : coreTrack(c, '$pageview', {}, undefined, 'web')));
 }
 
 export function identify(userId: string | number, set?: Record<string, unknown> | null, setOnce?: Record<string, unknown> | null): void {
@@ -164,8 +164,8 @@ export function optOut(): void {
   if (c) setConsent(c, 'denied');
 }
 /** The identified user, or `undefined` before `identify()`, after `reset()` and while consent is withheld. */
-export const getUserId = (): string | undefined => get()?.actor().user_id;
-export const getDeviceId = (): string | undefined => get()?.actor().device_id;
-export const getSessionId = (): string | undefined => get()?.actor().session_id;
+export const getUserId = (): string | undefined => get()?.who(false).user_id;
+export const getDeviceId = (): string | undefined => get()?.who(false).device_id;
+export const getSessionId = (): string | undefined => get()?.who(false).session_id;
 export const getReplayId = (): string | undefined => get()?.replayId;
 export const addIntegration = (integration: Integration): void => get()?.use(integration);

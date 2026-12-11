@@ -3,6 +3,9 @@ import { userEvent } from 'vitest/browser';
 import { nativeFetch } from '../packages/core/src/patch';
 import * as sdk from '../packages/browser/src/index';
 import { replay } from '../packages/browser/src/replay';
+import { apply } from '../packages/core/src/config';
+import { reactRouter } from '../packages/browser/src/react';
+import { tasalio as tasalioVue } from '../packages/browser/src/vue';
 import { Ingest, type Props } from './runner';
 
 const wipe = () => {
@@ -69,20 +72,27 @@ it('registered properties follow another tab', async () => {
   expect(c.page.props).toEqual({ plan: 'team' });
 });
 
-it('page exit goes by sendBeacon with the publishable key in the query, and drops what the browser took', async () => {
-  const beacons: { url: URL; body: string }[] = [];
-  const spy = vi.spyOn(navigator, 'sendBeacon').mockImplementation((url, body) => (beacons.push({ url: new URL(String(url)), body: String(body) }), true));
+it('page exit sends by keepalive, and a beacon after it gets only what is left of the 48 KiB', async () => {
+  const beacons: number[] = [];
+  const spy = vi.spyOn(navigator, 'sendBeacon').mockImplementation((_url, body) => (beacons.push((body as Blob).size), true));
   try {
     const { c } = start({ transport: undefined, flushIntervalMs: 60_000 });
+    const seen: { path: string; init: RequestInit }[] = [];
+    c.fetch = (url: string, init?: RequestInit) => (seen.push({ path: new URL(url).pathname, init: init! }), new Promise<Response>(() => undefined));
     for (let i = 0; i < 3; i++) sdk.track('exit', { i });
     sdk.captureException(new Error('exit'));
     c.hide();
-    expect(beacons.map((b) => [b.url.pathname, b.url.search])).toEqual([
-      ['/v1/errors', '?_k=tsl_pk_test'],
-      ['/v1/batch', '?_k=tsl_pk_test'],
+    expect(seen.map((r) => [r.path, r.init.keepalive])).toEqual([
+      ['/v1/errors', true],
+      ['/v1/batch', true],
     ]);
-    expect(JSON.parse(beacons[1]!.body)['batch'].filter((e: { name: string }) => e.name === 'exit')).toHaveLength(3);
-    expect(c.d!.size).toBe(0);
+    expect(beacons).toEqual([]);
+    const left = 49_152 - seen.reduce((n, r) => n + String(r.init.body).length, 0);
+    expect(c.beacon('/v1/replay', new Blob(['x'.repeat(left + 1)]))).toBe(false);
+    expect(c.beacon('/v1/replay', new Blob(['x'.repeat(1024)]))).toBe(true);
+    expect(c.beacon('/v1/replay', new Blob(['x'.repeat(left - 1024)]))).toBe(false);
+    expect(beacons).toEqual([1024]);
+    expect(c.d!.size).toBe(4);
   } finally {
     spy.mockRestore();
   }
@@ -432,7 +442,8 @@ it('replay records a resumed session once it is sampled, as on moving from an un
   document.body.innerHTML = '<p>page</p>';
   const replays = (ingest: Ingest) => ingest.requests.filter((r) => r.path === '/v1/replay');
   const first = start({ integrations: [replay({ sampleRate: 0, onErrorSampleRate: 1, minimumDurationMs: 0 })] });
-  await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
+  await vi.waitFor(() => expect(sessionStorage.getItem('tsl_replay')).toBeTruthy());
+  expect(sdk.getReplayId()).toBeUndefined();
   await sdk.flush();
   expect(replays(first.ingest)).toHaveLength(0);
   dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
@@ -732,4 +743,169 @@ it('someone who clicked while the recorder loaded is there: segment 0 goes witho
   await sdk.flush();
   expect(segments(ingest).map((s) => s['seq'])).toEqual([0]);
   document.body.innerHTML = '';
+});
+
+describe('bug fixes', () => {
+  it('a route change: $engagement belongs to the page left, which is the next page view\'s referrer', async () => {
+    const { ingest } = start({ defaultIntegrations: false, integrations: [sdk.pageviews()] });
+    await tick(20);
+    const back = location.pathname;
+    history.pushState(null, '', '/spa-next');
+    await sdk.flush();
+    history.pushState(null, '', back);
+    const left = (events(ingest, '$pageview')[0]!['context'] as Props)['$current_url'];
+    expect((events(ingest, '$engagement')[0]!['context'] as Props)['$current_url']).toBe(left);
+    expect((events(ingest, '$pageview')[1]!['context'] as Props)).toMatchObject({ $current_url: `${location.origin}/spa-next`, $referrer: left });
+  });
+
+  it('a hidden page reads its ids without extending the session', async () => {
+    const { c } = start();
+    sdk.track('first');
+    const [id, begun, last] = localStorage.getItem('tsl_ses')!.split('.');
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    vi.setSystemTime(Date.now() + 60_000);
+    sdk.track('while hidden');
+    expect(sdk.getSessionId()).toBe(id);
+    expect(c.who(false).session_id).toBe(id);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    expect(localStorage.getItem('tsl_ses')).toBe(`${id}.${begun}.${last}`);
+  });
+
+  it('an opt-out removes every tab\'s queue of the project, and keeps queued errors without their identity', async () => {
+    const { c, ingest } = start({ transport: async () => new Response(null, { status: 503 }) });
+    sdk.track('queued');
+    sdk.captureException(new Error('kept'));
+    localStorage.setItem(`${c.qkey.replace(/[^_]+$/, '')}othertab.1`, JSON.stringify({ t: Date.now(), q: [['event', '{"name":"other","device_id":"d"}']] }));
+    sdk.optOut();
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('tsl_q_'))).toEqual([]);
+    const left = c.d!.routes.flatMap((r) => r.q).map((e) => JSON.parse(e.s) as Props);
+    expect(left.map((r) => [r['name'] ?? (r['exceptions'] as Props[])[0]!['value'], r['device_id'], r['session_id']])).toEqual([['kept', undefined, undefined]]);
+    expect(ingest.wire).toEqual([]);
+  });
+
+  it('services.web off stops the automatic page events, events off stops identify too, and a later config restores the code\'s own', async () => {
+    const { c, ingest } = start({ defaultIntegrations: false, integrations: [sdk.pageviews()], eventSampleRate: 1 });
+    await c.ready;
+    apply(c, { services: { web: false, events: false }, event_sample_rate: 0.2 });
+    expect(c.o.eventSampleRate).toBe(0.2);
+    sdk.page();
+    sdk.identify('u1');
+    apply(c, { services: { events: true } });
+    expect(c.o.eventSampleRate).toBe(1);
+    sdk.track('back');
+    await sdk.flush();
+    expect(ingest.wire.map((w) => w.value['name'] ?? w.endpoint)).toEqual(['back']);
+    apply(c, { enabled: false });
+    sdk.track('paused');
+    apply(c, {});
+    sdk.track('resumed');
+    await sdk.flush();
+    expect(ingest.wire.map((w) => w.value['name'])).toEqual(['back', 'resumed']);
+  });
+
+  it('persistence memory keeps its ids in memory and reads no queue from storage', async () => {
+    localStorage.setItem('tsl_q_x_y.1', JSON.stringify({ t: Date.now(), q: [['event', '{"name":"stale"}']] }));
+    const { c } = start({ persistence: 'memory' });
+    sdk.track('a');
+    expect(sdk.getDeviceId()).toMatch(/^[\da-f-]{36}$/);
+    expect(c.d!.size).toBe(1);
+    expect(localStorage.getItem('tsl_did')).toBeNull();
+  });
+
+  it('a corrupt stored queue is dropped and the others are adopted', async () => {
+    const first = start();
+    const project = first.c.qkey.replace(/[^_]+$/, '');
+    await first.c.close(0);
+    delete (globalThis as { __tasalio__?: unknown }).__tasalio__;
+    localStorage.setItem(`${project}a.1`, '{broken');
+    localStorage.setItem(`${project}b.1`, JSON.stringify({ t: Date.now() - 120_000, q: [['event', JSON.stringify({ name: 'left', timestamp: new Date().toISOString() })]] }));
+    const { c } = start();
+    expect(c.d!.routes.flatMap((r) => r.q).map((e) => JSON.parse(e.s).name)).toEqual(['left']);
+    expect(localStorage.getItem(`${project}a.1`)).toBeNull();
+  });
+
+  it('a beforeBreadcrumb that writes to the console runs once per crumb', async () => {
+    let calls = 0;
+    start({
+      integrations: [sdk.breadcrumbs()],
+      beforeBreadcrumb: (b: Props) => (calls++, console.log('saw', b['category']), b),
+    });
+    console.log('hello');
+    expect(calls).toBe(1);
+  });
+
+  it('a replay the server refused stays off for the rest of the session, on every page', async () => {
+    document.body.innerHTML = '<p>page</p>';
+    let replays = 0;
+    const ingest = new Ingest();
+    const transport = async (url: string, init: RequestInit) => (url.includes('/v1/replay') ? (replays++, new Response('{"error":"replay_disabled"}', { status: 403 })) : ingest.transport(url, init));
+    start({ transport, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+    await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
+    await sdk.flush();
+    await vi.waitFor(() => expect(sdk.getReplayId()).toBeUndefined());
+    await sdk.getClient()!.close(0);
+    delete (globalThis as { __tasalio__?: unknown }).__tasalio__;
+    start({ transport, integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+    await tick(200);
+    await sdk.flush();
+    expect([replays, sdk.getReplayId()]).toEqual([1, undefined]);
+    document.body.innerHTML = '';
+  });
+
+  it('a thrown string keeps the place the browser says it was thrown', async () => {
+    const { ingest } = start({ defaultIntegrations: false, integrations: [sdk.errors()] });
+    dispatchEvent(new ErrorEvent('error', { message: 'Uncaught oops', error: 'oops', filename: 'https://app.test/a.js', lineno: 3, colno: 7 }));
+    await sdk.flush();
+    const sent = ingest.wire.find((w) => w.endpoint === '/v1/errors')!.value as { exceptions: { value: string; stack: Props[] }[] };
+    expect(sent.exceptions[0]).toMatchObject({ value: 'Uncaught oops', stack: [{ file: 'https://app.test/a.js', line: 3 }] });
+  });
+
+  it('router adapters: a route view by template, none for a failed navigation, and a child\'s absolute path as it is', async () => {
+    const { ingest } = start({ defaultIntegrations: false, integrations: [sdk.pageviews()] });
+    await tick();
+    let after!: (to: { matched: { path: string }[] }, from: unknown, failure?: unknown) => void;
+    tasalioVue.install({ config: {} } as never, { router: { afterEach: (fn) => void (after = fn) } });
+    const back = location.pathname;
+    history.replaceState(null, '', '/vue/7');
+    after({ matched: [{ path: '/vue/:id' }] }, {}, new Error('aborted'));
+    after({ matched: [{ path: '/vue/:id' }] }, {});
+    history.replaceState(null, '', '/teams/7');
+    reactRouter({ state: { matches: [{ route: { path: '/teams' } }, { route: { path: '/teams/:id' } }] }, subscribe: () => () => undefined });
+    history.replaceState(null, '', back);
+    await sdk.flush();
+    expect(events(ingest, '$pageview').slice(1).map((e) => [(e['payload'] as Props)['$navigation_type'], (e['context'] as Props)['$route']])).toEqual([['route', '/vue/:id'], ['route', '/teams/:id']]);
+  });
+
+  it('nothing is sent before the remote config is read, so what it turns off at start never leaves', async () => {
+    const paths: string[] = [];
+    const transport = async (url: string) => {
+      const path = new URL(url).pathname;
+      paths.push(path);
+      if (path === '/v1/config') return new Promise<Response>((r) => setTimeout(() => r(Response.json({ services: { errors: false } })), 100));
+      return Response.json({ received: 1, rejected: 0, errors: [] }, { status: 202 });
+    };
+    start({ transport });
+    sdk.captureException(new Error('early'));
+    await tick(150);
+    await sdk.flush();
+    expect(paths).toEqual(['/v1/config']);
+  });
+
+  it('consent given again and again adds no listener each time', () => {
+    start();
+    const add = vi.spyOn(window, 'addEventListener');
+    for (let i = 0; i < 3; i++) sdk.optOut(), sdk.optIn();
+    expect(add.mock.calls.filter(([type]) => type === 'pagehide')).toHaveLength(0);
+    add.mockRestore();
+  });
+
+  it('a listener that removes itself while called never makes the next one miss its call', () => {
+    const { c } = start();
+    const seen: string[] = [];
+    const off = c.on('x', () => (seen.push('a'), off()));
+    c.on('x', () => seen.push('b'));
+    c.emit('x');
+    expect(seen).toEqual(['a', 'b']);
+  });
 });

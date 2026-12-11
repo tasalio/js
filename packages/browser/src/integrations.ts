@@ -1,13 +1,13 @@
 import { track } from '@tasalio/core/client';
-import { capture, installNoise } from '@tasalio/core/errors';
+import { capture, errorLike, installNoise } from '@tasalio/core/errors';
 import { reducePath, reduceUrl } from '@tasalio/core/normalize';
 import type { Integration } from '@tasalio/core/options';
 import { luhn } from '@tasalio/core/redact';
-import { addBreadcrumb, newTrace } from '@tasalio/core/scope';
-import { baggage, propagates, sample, traceparent } from '@tasalio/core/trace';
+import { addBreadcrumb } from '@tasalio/core/scope';
+import { baggage, propagates, traceparent } from '@tasalio/core/trace';
 import { consoleCrumbs } from '@tasalio/core/scope';
 import { onNavigate, onRequest, unzoned } from '@tasalio/core/patch';
-import { attempt, cut, hex, isObj, now, timer, uuid, type Props } from '@tasalio/core/util';
+import { attempt, cut, isObj, now, str, timer, uuid, type Props } from '@tasalio/core/util';
 import { here, type BrowserClient } from './client';
 
 const integration = (name: string, setup: (c: BrowserClient) => void | (() => void)): Integration => ({ name, setup: setup as Integration['setup'] });
@@ -62,6 +62,8 @@ const repeats = (el: Element): boolean => {
 export const pageviews = (): Integration =>
   integration('pageviews', (c) => {
     let path = '';
+    /** The context of the page in view. */
+    let shown: Props | undefined;
     let engaged = 0;
     let since = 0;
     let depth = 0;
@@ -72,31 +74,35 @@ export const pageviews = (): Integration =>
     const report = () => {
       tick();
       measure?.();
-      if (c.pv && engaged > 0) track(c, '$engagement', { $pageview_id: c.pv, $engaged_ms: Math.round(engaged), $scroll_depth: depth }, undefined, true);
+      // The page being left: by now a route change has put the next one's address in `location`.
+      if (c.pv && engaged > 0) track(c, '$engagement', { $pageview_id: c.pv, $engaged_ms: Math.round(engaged), $scroll_depth: depth }, undefined, 'web', shown);
       engaged = 0;
     };
     const view = (type: string) => {
       if (here() === path && type !== 'back_forward_cache') return;
       report();
-      if (path) c.moved();
+      const firstView = !path;
+      if (!firstView) c.moved(str(shown?.['$current_url'] ?? ''));
       path = here();
       c.pv = uuid();
       if (type !== 'route') c.first = undefined;
       c.first ??= c.context();
       depth = 0;
-      c.page.trace = sample(newTrace(), c.o.tracesSampleRate);
+      // The first view continues the trace the page started with, a server-rendered one included.
+      if (!firstView) c.retrace();
+      shown = c.context();
       const props: Props = { $pageview_id: c.pv, $navigation_type: type };
       if (document.querySelector('[data-tasalio-404]')) props['$not_found'] = true;
       // With cookielessMode never nothing leaves before optIn(): the landing page view waits, as it was at load (spec section 17).
       if (c.consent !== 'granted' && c.o['cookielessMode'] === 'never') landing ??= [props, c.context(), now()];
-      else track(c, '$pageview', props, undefined, true);
+      else track(c, '$pageview', props, undefined, 'web');
     };
     let landing: [props: Props, context: Props, at: number] | undefined;
     const land = (consent: unknown) => {
       if (consent !== 'granted' || !landing) return;
       const [props, context, timestamp] = landing;
       landing = undefined;
-      track(c, '$pageview', props, { timestamp }, true, context);
+      track(c, '$pageview', props, { timestamp }, 'web', context);
     };
     c.view = view;
     const first = () => {
@@ -146,7 +152,8 @@ export const errors = (): Integration =>
     if ((E.stackTraceLimit ?? 50) < 50) E.stackTraceLimit = 50;
     const onError = (e: ErrorEvent) => {
       if (!('message' in e)) return;
-      const error = e.error ?? { name: 'Error', message: e.message || 'Unknown error', stack: e.filename ? `at ${e.filename}:${e.lineno}:${e.colno}` : '' };
+      // A thrown string or object has no stack of its own: where the browser says it was thrown is its frame.
+      const error = errorLike(e.error) ? e.error : { name: 'Error', message: e.message || 'Unknown error', stack: e.filename ? `at ${e.filename}:${e.lineno}:${e.colno}` : '' };
       capture(c, error, { handled: false, mechanism: 'onerror' });
     };
     const onRejection = (e: PromiseRejectionEvent) => {
@@ -177,7 +184,9 @@ export const breadcrumbs = (): Integration =>
       onRequest((req) => {
         if (req.url.startsWith(c.o.host)) return;
         const url = reduceUrl(req.url);
-        return { done: (status, ms) => crumb({ category: 'fetch', type: 'http', level: status === 0 || status >= 400 ? 'error' : 'info', data: { method: req.method, url, status_code: status, duration_ms: ms } }) };
+        // The trace the request carried, which a route change before it ends does not change.
+        const trace = c.has('tracing') && propagates(req.url, c.targets, location.href) ? { trace_id: c.page.trace.t } : {};
+        return { done: (status, ms) => crumb({ category: 'fetch', type: 'http', level: status === 0 || status >= 400 ? 'error' : 'info', data: { method: req.method, url, status_code: status, duration_ms: ms, ...trace } }) };
       }),
     ];
     off.push(consoleCrumbs(c));
@@ -192,14 +201,9 @@ export const tracing = (): Integration =>
   integration('tracing', (c) =>
     onRequest((req) => {
       if (!propagates(req.url, c.targets, location.href)) return;
-      const ids = c.actor();
-      return {
-        headers: {
-          traceparent: traceparent(c.page.trace, hex(8)),
-          baggage: baggage('', { device_id: ids.device_id, session_id: ids.session_id, replay_id: c.identified ? c.replayId : undefined }),
-          ...(c.page.trace.ts ? { tracestate: c.page.trace.ts } : {}),
-        },
-      };
+      const ids = c.who(false);
+      const bag = baggage({ device_id: ids.device_id, session_id: ids.session_id, replay_id: c.identified ? c.replayId : undefined });
+      return { headers: { traceparent: traceparent(c.page.trace), ...(bag ? { baggage: bag } : {}), ...(c.page.trace.ts ? { tracestate: c.page.trace.ts } : {}) } };
     }),
   );
 
@@ -250,8 +254,8 @@ export const clicks = (): Integration =>
       if (link && /^https?:/.test(link.href)) {
         const url = new URL(link.href);
         const $url = url.origin + url.pathname;
-        if (web['file_downloads'] && (link.hasAttribute('download') || /\.(pdf|zip|gz|dmg|exe|msi|pkg|csv|xlsx?|docx?|pptx?|mp[34]|mov|apk|rar|7z|txt|json)$/i.test(url.pathname))) track(c, '$download', { $url }, undefined, true);
-        else if (web['outbound_links'] && url.host !== location.host) track(c, '$outbound_click', { $url }, undefined, true);
+        if (web['file_downloads'] && (link.hasAttribute('download') || /\.(pdf|zip|gz|dmg|exe|msi|pkg|csv|xlsx?|docx?|pptx?|mp[34]|mov|apk|rar|7z|txt|json)$/i.test(url.pathname))) track(c, '$download', { $url }, undefined, 'web');
+        else if (web['outbound_links'] && url.host !== location.host) track(c, '$outbound_click', { $url }, undefined, 'web');
       }
       if (target.closest('.tsl-no-capture,.tsl-block')) return;
       const el = target.closest('a,button,input,select,textarea,label,[role=button],[onclick]') ?? target;

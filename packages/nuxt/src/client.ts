@@ -1,4 +1,4 @@
-import { init, page } from '@tasalio/browser';
+import { init } from '@tasalio/browser';
 import { tasalio } from '@tasalio/browser/vue';
 import type { App } from 'vue';
 
@@ -10,7 +10,7 @@ interface Route {
 interface NuxtApp {
   vueApp: App;
   $config: { public: { tasalio?: Record<string, unknown> } };
-  $router: { currentRoute: { value: Route }; afterEach(fn: (to: Route) => void): void };
+  $router: { currentRoute: { value: Route }; afterEach(fn: (to: Route, from: Route, failure?: unknown) => void): void };
 }
 
 const template = (r: Route) => r.matched[r.matched.length - 1]?.path.replace(/\(\)/g, '');
@@ -28,8 +28,5 @@ export default defineNuxtPlugin((nuxtApp: NuxtApp): void => {
   const router = nuxtApp.$router;
   c.routed = true;
   c.page.route = template(router.currentRoute.value);
-  router.afterEach((to) => {
-    c.page.route = template(to);
-    page();
-  });
+  router.afterEach((to, _from, failure) => failure || c.navigated(template(to)));
 });

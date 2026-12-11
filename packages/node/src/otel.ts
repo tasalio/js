@@ -13,7 +13,7 @@ export const identityProcessor = {
     const a: Attributes = {};
     if (s.device) a['device.id'] = a['tasalio.device_id'] = s.device;
     if (s.session) a['session.id'] = s.session;
-    if (s.user) a['enduser.id'] = s.user;
+    if (s.user) a['user.id'] = s.user;
     span.setAttributes(a);
   },
   onEnd() {},

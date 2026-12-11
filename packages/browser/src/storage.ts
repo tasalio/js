@@ -1,10 +1,6 @@
 export type Persistence = 'localStorage+cookie' | 'cookie' | 'localStorage' | 'memory';
 
-export interface Store {
-  get(key: string): string | null;
-  set(key: string, value: string): void;
-  del(key: string): void;
-}
+import type { Store } from '@tasalio/core/device';
 
 const memory = (): Store => {
   const m = new Map<string, string>();

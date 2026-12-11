@@ -66,13 +66,14 @@ export function withTasalio<T>(config: T = {} as T, options: TasalioNextOptions 
   return out as T;
 }
 
-const FORWARDED = ['content-type', 'content-encoding', 'authorization'];
+const FORWARDED = ['content-type', 'content-encoding', 'authorization', 'user-agent'];
 const ANSWERED = ['content-type', 'retry-after', 'x-ratelimit-categories'];
 
 /**
  * The tunnel to ingest from your own domain, past ad blockers: `export const { GET, POST } = tunnel();` in
- * `app/t/[...path]/route.ts`. It forwards the body, its type and encoding (a header or `?compression=`) and the
- * key, never the visitor's cookies or other headers, and answers 503 when ingest cannot be reached, which the browser SDK retries.
+ * `app/t/[...path]/route.ts`. It forwards the body, its type and encoding (a header or `?compression=`), the key, and
+ * the visitor's user agent and address (`X-Tasalio-Client-IP`, api.md section 5.6), which cookieless visitors are
+ * counted by; never the visitor's cookies or other headers. It answers 503 when ingest cannot be reached, which the browser SDK retries.
  */
 export function tunnel(options: { host?: string } = {}) {
   const handler = async (request: Request): Promise<Response> => {
@@ -85,6 +86,9 @@ export function tunnel(options: { host?: string } = {}) {
       const v = request.headers.get(name);
       if (v !== null) headers.set(name, v);
     }
+    // The platform's proxy names the visitor: Vercel and nginx set x-real-ip, and the first x-forwarded-for entry is the client.
+    const ip = request.headers.get('x-real-ip') ?? request.headers.get('x-forwarded-for')?.split(',')[0]!.trim();
+    if (ip) headers.set('x-tasalio-client-ip', ip);
     const query = new URLSearchParams();
     for (const name of ['_k', 'compression']) if (url.searchParams.has(name)) query.set(name, url.searchParams.get(name)!);
     const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();

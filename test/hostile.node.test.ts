@@ -116,7 +116,7 @@ describe('hostile fixtures', () => {
           for (const [owner, key] of [[globalThis, 'fetch'], [http.Server.prototype, 'emit'], [console, 'log']] as [Props, string][]) {
             const d = Object.getOwnPropertyDescriptor(owner, key)!;
             Object.defineProperty(owner, key, { value: owner[key], writable: false, configurable: true });
-            restore.push(() => Object.defineProperty(owner, key, d));
+            restore.push(() => (d ? Object.defineProperty(owner, key, d) : delete owner[key]));
           }
         options = o;
         transport = o['transport'];

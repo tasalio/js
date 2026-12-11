@@ -1,4 +1,4 @@
-import { captureException, getClient, withTasalio } from '@tasalio/node';
+import { captureException, getClient, isServerError, withTasalio } from '@tasalio/node';
 
 interface Context {
   req: { raw: Request; routePath?: string; matchedRoutes?: { path: string; method: string }[] };
@@ -23,7 +23,7 @@ export function tasalio() {
       await next();
       const scope = getClient()?.scope();
       if (scope && c.req.routePath) scope.route = c.req.routePath;
-      if (c.error) captureException(c.error, { handled: false, mechanism: 'framework' });
+      if (c.error && isServerError(c.error)) captureException(c.error, { handled: false, mechanism: 'framework' });
       return c.res;
     };
     if (getClient()?.als?.getStore()) return void (await run());

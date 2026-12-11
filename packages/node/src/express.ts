@@ -1,4 +1,4 @@
-import { captureException, getClient } from '@tasalio/node';
+import { captureException, getClient, isServerError } from '@tasalio/node';
 
 type ErrorHandler = (error: unknown, req: { route?: { path?: unknown }; baseUrl?: string }, res: { statusCode?: number; headersSent?: boolean }, next: (error?: unknown) => void) => void;
 
@@ -15,8 +15,7 @@ export function expressErrorHandler(): ErrorHandler {
   return (error, req, res, next) => {
     const scope = getClient()?.scope();
     if (scope && typeof req?.route?.path === 'string') scope.route = `${req.baseUrl ?? ''}${req.route.path}`;
-    const status = Number((error as { status?: unknown; statusCode?: unknown })?.status ?? (error as { statusCode?: unknown })?.statusCode ?? 500);
-    if (getClient() && !(status >= 400 && status < 500)) captureException(error, { handled: false, mechanism: 'framework' });
+    if (getClient() && isServerError(error)) captureException(error, { handled: false, mechanism: 'framework' });
     next(error);
   };
 }

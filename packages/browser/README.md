@@ -79,7 +79,7 @@ Unknown options and wrong types are logged and ignored; nothing throws.
 | `maxBatchSize` | `100` | Records in one request; halved after a timeout, back after an accepted one |
 | `maxErrorsPerMinute` | `100` | Occurrences of one error shape sent a minute; the rest are counted |
 | `requestTimeoutMs`, `shutdownTimeoutMs` | `10000`, `2000` | |
-| `logger`, `transport` | the console, `fetch` | A `transport` takes every request, page exit included, which otherwise goes by `sendBeacon` |
+| `logger`, `transport` | the console, `fetch` | A `transport` takes every request, page exit included; without one, what replay sends on page exit may go by `sendBeacon` |
 
 Replay (`replay({...})`): `sampleRate`, `onErrorSampleRate` (default 1: the last minute before an error), `minimumDurationMs` (5000), `maskAllText`, `blockSelector` (with `.tsl-block`), `maskSelector` (with `.tsl-mask`). Every input value is masked, always. Where text is masked, so are the words in its attributes (`aria-label`, `aria-description`, `title`, `alt`, `placeholder`, `value`, `data-*`), and a link (`href`, `src`, `srcset`, `action`) keeps only its origin. Inside an element with the class `tsl-unmask` text and attributes are recorded as they are, even with `maskAllText`: `maskAllText: true` with `tsl-unmask` on public pages records their words and masks the rest. A selector the browser cannot parse turns replay off with a warning, so masking never silently loses a rule.
 

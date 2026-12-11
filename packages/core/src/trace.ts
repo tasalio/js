@@ -1,7 +1,7 @@
-import { matches, type Pattern } from './options';
+import type { Pattern } from './options';
 import { newTrace, type Trace } from './scope';
 import { validId } from './traits';
-import { fnv, hex, str } from './util';
+import { attempt, fnv, hex, str } from './util';
 
 export function parseTraceparent(v: unknown): Trace | undefined {
   const m = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/.exec(str(Array.isArray(v) ? v[0] : v).trim());
@@ -75,22 +75,30 @@ export function fromHeaders(get: (name: string) => unknown, warn: (m: string) =>
   return out;
 }
 
-/** Same origin by default in a browser; nothing by default on a server (spec section 4.4). */
+/**
+ * Same origin by default in a browser; nothing by default on a server. A string is a host, matching it and its
+ * subdomains; a regular expression is tested against the whole URL (spec section 4.4).
+ */
 export function propagates(url: string, targets: readonly Pattern[], origin?: string): boolean {
   try {
     const u = new URL(url, origin);
     if (origin && !targets.length) return u.origin === new URL(origin).origin;
-    return matches(targets, u.href) || matches(targets, u.host);
+    return targets.some((p) => {
+      if (typeof p !== 'string') return attempt(() => p.test(u.href), false);
+      const want = p.toLowerCase();
+      return [u.hostname, u.host].some((h) => h === want || h.endsWith(`.${want}`));
+    });
   } catch {
     return false;
   }
 }
 
-export function baggage(existing: string | null | undefined, ids: Record<string, string | undefined>): string {
-  const kept = str(existing ?? '')
-    .split(',')
-    .map((p) => p.trim())
-    .filter((p) => p && !p.startsWith('tasalio.'));
-  for (const [k, v] of Object.entries(ids)) if (v) kept.push(`tasalio.${k}=${encodeURIComponent(v)}`);
-  return kept.join(',');
-}
+/** The SDK's `tasalio.*` baggage members, or `''` with no identity to carry. */
+export const baggage = (ids: Record<string, string | undefined>): string =>
+  Object.entries(ids)
+    .flatMap(([k, v]) => (v ? [`tasalio.${k}=${encodeURIComponent(v)}`] : []))
+    .join(',');
+
+/** The app's own baggage keeps its members, and the SDK's replace any `tasalio.*` it had: one header (spec section 4.4). */
+export const mergeBaggage = (app: unknown, ours: string): string =>
+  [...str(app ?? '').split(',').map((p) => p.trim()).filter((p) => p && !p.startsWith('tasalio.')), ours].filter(Boolean).join(',');

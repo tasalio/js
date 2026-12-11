@@ -81,10 +81,16 @@ function collapse(frames: Frame[]): Frame[] {
   return out;
 }
 
-const errorLike = (v: unknown): v is { name?: unknown; message?: unknown; stack?: unknown; cause?: unknown } =>
+export const errorLike = (v: unknown): v is { name?: unknown; message?: unknown; stack?: unknown; cause?: unknown } =>
   v instanceof Error || (isObj(v) && typeof v['message'] === 'string' && (typeof v['stack'] === 'string' || typeof v['name'] === 'string'));
 
 function one(v: unknown): Exception {
+  // A rejected load or a dispatched ErrorEvent: what the event says, never `{"isTrusted":true}`.
+  if (typeof Event === 'function' && v instanceof Event) {
+    const error = (v as ErrorEvent).error;
+    if (errorLike(error)) return one(error);
+    return { type: 'Event', value: cut((v as ErrorEvent).message || `Rejected with an Event: ${v.type}`, MAX_MESSAGE), stack: [] };
+  }
   if (errorLike(v)) {
     const stack = parseStack(v.stack);
     const e: Exception = { type: cut(str(v.name) || 'Error', MAX_TYPE), value: cut(str(v.message ?? ''), MAX_MESSAGE + SLACK), stack };
@@ -106,16 +112,20 @@ function one(v: unknown): Exception {
   return { type: 'Error', value: cut(typeof v === 'string' ? v : `Rejected with a non-Error value: ${str(v)}`, MAX_MESSAGE), stack: [] };
 }
 
-/** The cause chain, thrown first (spec section 7.1). */
+/** The cause chain, thrown first, and each error of an `AggregateError` with its own chain, depth first (spec section 7.1). */
 export function exceptions(error: unknown): { list: Exception[]; synthetic: boolean } {
   const list: Exception[] = [];
   const seen = new Set<unknown>();
   let synthetic = !errorLike(error);
-  for (let v = error; v !== undefined && v !== null && list.length < MAX_EXCEPTIONS && !seen.has(v); ) {
+  for (const todo = [error]; todo.length && list.length < MAX_EXCEPTIONS; ) {
+    const v = todo.shift();
+    if (v === undefined || v === null || seen.has(v)) continue;
     seen.add(v);
     list.push(one(v));
-    const next: unknown = isObj(v) || v instanceof Error ? ((v as Props)['cause'] ?? (Array.isArray((v as Props)['errors']) ? ((v as Props)['errors'] as unknown[])[0] : undefined)) : undefined;
-    v = next;
+    if (isObj(v) || v instanceof Error) {
+      const errors = (v as Props)['errors'];
+      todo.unshift((v as Props)['cause'], ...(Array.isArray(errors) ? errors : []));
+    }
   }
   if (!list.length) list.push(one(error));
   if (synthetic && !list[0]!.stack.length) {

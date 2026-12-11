@@ -4,6 +4,7 @@ import { api, flushIfServerless as flushAfter, ServerClient, withEnv, wrapper, t
 
 export type { ServerOptions as EdgeOptions, ServerOptions as NodeOptions, SpanOptions, LogLevel, Handler, Wrap } from './server';
 export { ServerClient };
+export { isServerError } from './server';
 export { VERSION } from './version';
 
 const G = globalThis as { __tasalio_edge__?: ServerClient; AsyncLocalStorage?: new () => Als<Scope> };
@@ -26,7 +27,7 @@ export function init(options?: ServerOptions): ServerClient {
 
 export const {
   track, identify, setTraits, unsetTraits, captureException, captureMessage, setUser, setTag, setTags, setContext, register, registerOnce, unregister,
-  addBreadcrumb, reset, withScope, enterScope, scopeFromRequest, startSpan, logger, checkIn, withHeartbeat, startHeartbeat, flush, close,
+  addBreadcrumb, reset, withScope, enterScope, scopeFromRequest, traceMeta, startSpan, logger, checkIn, withHeartbeat, startHeartbeat, flush, close,
 } = api(() => G.__tasalio_edge__);
 export const getClient = (): ServerClient | undefined => G.__tasalio_edge__;
 

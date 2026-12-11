@@ -179,38 +179,66 @@ it('React Navigation: the same screen with new params counts, nothing is read be
   expect(ingest.wire.filter((w) => w.value['name'] === '$screen')).toHaveLength(2);
 });
 
-it('fetch over XMLHttpRequest sends one traceparent and one breadcrumb', async () => {
-  const g = globalThis as Record<string, unknown>;
-  const headers: string[][] = [];
-  class XHR {
-    status = 200;
-    private on: Record<string, () => void> = {};
-    open() {}
-    setRequestHeader(k: string, v: string) {
-      headers.push([k, v]);
-    }
-    addEventListener(t: string, fn: () => void) {
-      this.on[t] = fn;
-    }
-    send() {
-      this.on['loadend']?.();
-    }
+/** React Native's fetch, which runs over XMLHttpRequest; the SDK patches the class once, so every test shares it. */
+const headers: string[][] = [];
+class XHR {
+  status = 200;
+  private on: Record<string, () => void> = {};
+  open() {}
+  setRequestHeader(k: string, v: string) {
+    headers.push([k, v]);
   }
-  const polyfill = Object.assign((url: string) => new Promise((r) => {
-    const x = new (g['XMLHttpRequest'] as typeof XHR)();
-    (x.open as (m: string, u: string) => void)('GET', url);
-    x.send();
-    r({ status: 200, url });
-  }), { polyfill: true });
-  Object.assign(g, { window: g, XMLHttpRequest: XHR, fetch: polyfill });
+  addEventListener(t: string, fn: () => void) {
+    this.on[t] = fn;
+  }
+  send() {
+    this.on['loadend']?.();
+  }
+}
+const polyfill = Object.assign((url: string) => new Promise((r) => {
+  const x = new ((globalThis as Record<string, unknown>)['XMLHttpRequest'] as typeof XHR)();
+  (x.open as (m: string, u: string) => void)('GET', url);
+  x.send();
+  r({ status: 200, url });
+}), { polyfill: true });
+const overXhr = () => ((headers.length = 0), Object.assign(globalThis, { window: globalThis, XMLHttpRequest: XHR, fetch: polyfill }));
+const unXhr = () => ['window', 'XMLHttpRequest', 'fetch'].forEach((k) => delete (globalThis as Record<string, unknown>)[k]);
+
+it('fetch over XMLHttpRequest sends one traceparent, naming the span the screen\'s records carry, one breadcrumb, and no empty baggage', async () => {
+  const g = globalThis as Record<string, unknown>;
+  overXhr();
   try {
     const c = sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: new Ingest().transport, tracePropagationTargets: ['api.test'] }, storage, {}, [sdk.network()]);
     await c.loaded;
     await (g['fetch'] as typeof polyfill)('https://u:p@api.test/y/48213?token=abc');
-    expect(headers.filter(([k]) => k === 'traceparent')).toHaveLength(1);
+    expect(headers.filter(([k]) => k === 'traceparent')).toEqual([['traceparent', `00-${c.page.trace.t}-${c.page.trace.s}-01`]]);
+    expect(headers.filter(([k]) => k === 'baggage')).toHaveLength(1);
     expect(c.page.crumbs.filter((b) => b.category === 'fetch').map((b) => b.data!['url'])).toEqual(['https://api.test/y/*']);
+    sdk.optOut();
+    headers.length = 0;
+    await (g['fetch'] as typeof polyfill)('https://api.test/z');
+    expect(headers.map(([k]) => k)).toEqual(['traceparent']);
   } finally {
-    for (const k of ['window', 'XMLHttpRequest', 'fetch']) delete g[k];
+    unXhr();
+  }
+});
+
+it('a screen event carries the span its requests name as parent, and a new session starts a new trace', async () => {
+  overXhr();
+  try {
+    const ingest = new Ingest();
+    const c = sdk.start({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: ingest.transport, tracePropagationTargets: ['api.test'] }, storage, {}, [sdk.network()]);
+    await c.loaded;
+    const parent = async () => (await ((globalThis as Record<string, unknown>)['fetch'] as typeof polyfill)('https://api.test/x'), headers.filter(([k]) => k === 'traceparent').at(-1)![1]!.split('-'));
+    sdk.screen('Home');
+
+    const [, t, s] = await parent();
+    await sdk.flush();
+    expect(ingest.wire.find((w) => w.value['name'] === '$screen')?.value).toMatchObject({ trace_id: t, span_id: s });
+    sdk.reset();
+    expect((await parent())[1]).not.toBe(t);
+  } finally {
+    unXhr();
   }
 });
 
@@ -313,6 +341,24 @@ it('a launch in the background sends its first $app_open as not from the backgro
   rn.AppState.change!('active');
   await sdk.flush();
   expect(ingest.wire.filter((w) => w.value['name'] === '$app_open').map((w) => (w.value['payload'] as Record<string, unknown>)['$from_background'])).toEqual([false, true]);
+});
+
+it('in the background what the app captures extends no session; in front it does', async () => {
+  const c = init({ key: 'tsl_pk_t', host: 'https://ingest.test', transport: new Ingest().transport, storage });
+  await c.ready;
+  const touch = vi.spyOn(c, 'session');
+  rn.AppState.change!('background');
+  sdk.track('background work');
+  expect(touch).toHaveBeenLastCalledWith(false);
+  rn.AppState.change!('active');
+  sdk.track('tapped');
+  expect(touch).toHaveBeenLastCalledWith(true);
+});
+
+it('init reads no key from the environment: Expo inlines EXPO_PUBLIC_* in the app\'s files only', () => {
+  vi.stubEnv('EXPO_PUBLIC_TASALIO_KEY', 'tsl_pk_env');
+  expect(init({ host: 'https://ingest.test', storage }).o.key).toBe('');
+  vi.unstubAllEnvs();
 });
 
 it('a device stored before versions were kept is no new install; an opt-out forgets the version', async () => {

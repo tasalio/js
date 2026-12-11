@@ -55,7 +55,7 @@ export type RedactCheck = 'credential' | 'luhn' | 'iban_mod97';
 /** `lead` names the run a pattern begins with and keeps: a URL's scheme, or the start of a key's name. */
 export const REDACT: readonly (readonly [pattern: RegExp, replace: string, check?: RedactCheck, lead?: 'scheme' | 'name'])[] = [
   [/-----BEGIN[A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----|[\s\S]*$)/g, '[Filtered]'],
-  [/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/g, '$1[Filtered]@', undefined, 'scheme'],
+  [/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/\s:@]*:[^/\s?#]*@/g, '$1[Filtered]@', undefined, 'scheme'],
   [/([?&#;][^=&#\s]*(?:token|passw|pwd|secret|api[_-]?key|access[_-]?key|signature|credential|auth)[^=&#\s]*=|[?&#;](?:sig|key|code)=)[^&#\s"'<>]+/gi, '$1[Filtered]'],
   [/([A-Za-z0-9_.-]*(?:password|passwd|passphrase|secret|api[_-]?key|token|private[_-]?key|credential)[A-Za-z0-9_.-]*["']?[ \t]*[:=][ \t]*["']?)([^\s"',;&{}\[][^\s"',;&{}]{3,})/gi, '$1[Filtered]', undefined, 'name'],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{2,}(?:\.[A-Za-z0-9_-]*)?/g, '[Filtered]'],
@@ -72,4 +72,3 @@ export const OTLP_LONG_VALUE = 16384;
 export const OTLP_LONG_KEYS = ['exception.stacktrace', 'db.query.text', 'db.statement'];
 export const OTLP_BODY = 32768;
 export const OTLP_NAME = 512;
-export const OTLP_ATTRIBUTES = 128;

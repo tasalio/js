@@ -1,4 +1,6 @@
 import http from 'node:http';
+import http2 from 'node:http2';
+import https from 'node:https';
 import net from 'node:net';
 import { gunzipSync } from 'node:zlib';
 import { request as namedRequest } from 'node:http';
@@ -10,6 +12,8 @@ import winston from 'winston';
 import * as sdk from '../src/index';
 import { expressErrorHandler } from '../src/express';
 import { tasalio as honoMiddleware } from '../src/hono';
+import { TasalioExceptionFilter } from '../src/nest';
+import { identityProcessor } from '../src/otel';
 import release from '../../../spec/fixtures/release.json';
 import responses from '../../../spec/fixtures/responses.json';
 import { waitUntil, withEnv, wrapFetch } from '../src/server';
@@ -118,7 +122,10 @@ describe('waitUntil', () => {
     g[Symbol.for('@vercel/request-context')] = { get: () => ({ waitUntil: () => calls.push('vercel') }) };
     waitUntil([])!(Promise.resolve());
     delete g[Symbol.for('@vercel/request-context')];
-    expect(calls).toEqual(['ctx', 'supabase', 'vercel']);
+    g['Netlify'] = { context: { waitUntil: () => calls.push('netlify') } };
+    waitUntil([])!(Promise.resolve());
+    delete g['Netlify'];
+    expect(calls).toEqual(['ctx', 'supabase', 'vercel', 'netlify']);
   });
 
   it('withTasalio flushes a fetch handler through it', async () => {
@@ -205,6 +212,18 @@ describe('scopeFromRequest', () => {
     sdk.enterScope(() => {
       expect(sdk.scopeFromRequest({ headers: { baggage: 'tasalio.device_id=d-1' } })).toBeUndefined();
       expect(c.scope().device).toBe('d-1');
+    });
+  });
+});
+
+describe('traceMeta', () => {
+  it('prints the request trace and identity, escaped, and nothing outside a request', () => {
+    start();
+    expect(sdk.traceMeta()).toBe('');
+    sdk.enterScope(() => {
+      sdk.scopeFromRequest({ headers: { traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01', baggage: "tasalio.device_id=d'1,tasalio.session_id=s1" } });
+      const s = sdk.getClient()!.scope().trace.s;
+      expect(sdk.traceMeta()).toBe(`<meta name="traceparent" content="00-4bf92f3577b34da6a3ce929d0e0e4736-${s}-01">\n<meta name="baggage" content="tasalio.device_id=d&#39;1,tasalio.session_id=s1">`);
     });
   });
 });
@@ -835,4 +854,120 @@ it('the OpenTelemetry exporter reduces URL attributes and filters the query (spe
     'http.target': '/reset/*',
     'url.query': 'token=[Filtered]&card=[Filtered]',
   });
+});
+
+describe('spec 1.6.0 and server fixes', () => {
+  it('https and http2 servers give each request its own scope, as http does', async () => {
+    start();
+    const tracked = (n: string) => () => sdk.track(n);
+    const secure = https.createServer();
+    const fake = new http.IncomingMessage(new net.Socket());
+    fake.headers = { traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01', baggage: 'tasalio.device_id=d-https' };
+    secure.on('request', tracked('over https'));
+    secure.emit('request', fake, new http.ServerResponse(fake));
+    const h2 = http2.createServer((_req, res) => (sdk.track('over http2'), res.end('ok')));
+    await new Promise<void>((r) => h2.listen(0, '127.0.0.1', r));
+    const session = http2.connect(`http://127.0.0.1:${(h2.address() as AddressInfo).port}`);
+    await new Promise((r) => session.request({ ':path': '/', baggage: 'tasalio.device_id=d-h2' }).on('end', r).resume());
+    session.close();
+    h2.close();
+    await sdk.flush();
+    expect(events().find((e) => e['name'] === 'over https')).toMatchObject({ device_id: 'd-https', trace_id: '4bf92f3577b34da6a3ce929d0e0e4736' });
+    expect(events().find((e) => e['name'] === 'over http2')).toMatchObject({ device_id: 'd-h2' });
+  });
+
+  it('a CLIENT span takes its identity from the request that made it, wherever the response ends', async () => {
+    start();
+    const { server, url } = await listen((_req, res) => res.end('ok'));
+    await sdk.withScope(async () => {
+      sdk.setUser('u-client');
+      await fetch(url).then((r) => r.text());
+    });
+    await sdk.flush();
+    server.close();
+    expect(attr(spans().find((s) => s['kind'] === 3)!, 'user.id')).toEqual({ stringValue: 'u-client' });
+  });
+
+  it('OTLP answering 403 holds logs for an hour, never events, then tries again', async () => {
+    vi.useFakeTimers();
+    try {
+      let refuse = true;
+      const calls: string[] = [];
+      sdk.init({ key: 'tsl_sk_test', host: 'https://ingest.test', processHandlers: false, contextLines: 0, transport: async (u: string) => (calls.push(new URL(u).pathname), new Response('', { status: refuse && u.endsWith('/v1/logs') ? 403 : 202 })) });
+      sdk.logger.info('held');
+      await sdk.flush();
+      sdk.track('still sent');
+      await sdk.flush();
+      expect(calls.filter((p) => p === '/v1/logs')).toHaveLength(1);
+      expect(calls).toContain('/v1/batch');
+      refuse = false;
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      await sdk.flush();
+      expect(calls.filter((p) => p === '/v1/logs')).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a framework\'s 3xx and 4xx errors are not reported, its 5xx and unknown ones are', () => {
+    expect([{ status: 404 }, { statusCode: 401 }, { getStatus: () => 400 }, { status: 302 }].map((e) => sdk.isServerError(e))).toEqual([false, false, false, false]);
+    expect([new Error('x'), { status: 503 }, { getStatus: () => 500 }].map((e) => sdk.isServerError(e))).toEqual([true, true, true]);
+    expect(sdk.isServerError(new Error('x'), 404)).toBe(false);
+  });
+});
+
+it('Nest: a body parser\'s 400 is answered as Nest answers it and not reported; Hono: an HTTPException 401 is not reported', async () => {
+  start();
+  let answer: [number, unknown] = [0, null];
+  const res = { status: (s: number) => ({ json: (b: unknown) => void (answer = [s, b]) }) };
+  new TasalioExceptionFilter().catch(Object.assign(new Error('Unexpected token'), { statusCode: 400, type: 'entity.parse.failed' }), { switchToHttp: () => ({ getResponse: () => res }) });
+  const hono = { req: { raw: new Request('http://x/'), matchedRoutes: [] }, res: new Response(null, { status: 401 }), error: Object.assign(new Error('Unauthorized'), { status: 401 }) };
+  await sdk.enterScope(() => honoMiddleware()(hono as never, async () => {}));
+  await sdk.flush();
+  expect(answer).toEqual([400, { statusCode: 400, message: 'Unexpected token' }]);
+  expect(sent.filter((s) => s.path === '/v1/errors')).toHaveLength(0);
+});
+
+it('the OpenTelemetry identity processor names the user as every other span does, user.id', () => {
+  start();
+  const span = { setAttributes: vi.fn() };
+  sdk.withScope(() => {
+    sdk.setUser('u1');
+    identityProcessor.onStart(span);
+  });
+  expect(span.setAttributes).toHaveBeenCalledWith({ 'user.id': 'u1' });
+});
+
+it('a Lambda invocation continues the trace and identity of its HTTP event\'s headers', async () => {
+  start();
+  const handler = sdk.wrapHandler(async () => sdk.track('lambda'));
+  await handler({ headers: { Traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01', baggage: 'tasalio.device_id=d-lambda' } }, {});
+  await sdk.flush();
+  expect(events().find((e) => e['name'] === 'lambda')).toMatchObject({ trace_id: '4bf92f3577b34da6a3ce929d0e0e4736', device_id: 'd-lambda' });
+});
+
+it('a long-lived process reads the config again after its max-age, so a lifted pause ends without a restart', async () => {
+  vi.useFakeTimers();
+  try {
+    let paused = true;
+    const paths: string[] = [];
+    sdk.init({
+      key: 'tsl_sk_test', host: 'https://ingest.test', processHandlers: false, contextLines: 0,
+      transport: async (u: string) => {
+        const path = new URL(u).pathname;
+        paths.push(path);
+        return path === '/v1/config' ? Response.json(paused ? { enabled: false } : {}, { headers: { 'cache-control': 'max-age=60' } }) : new Response('{}', { status: 202 });
+      },
+    });
+    await sdk.getClient()!.ready;
+    sdk.track('while paused');
+    paused = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await sdk.getClient()!.ready;
+    sdk.track('after');
+    await sdk.flush();
+    expect(paths).toEqual(['/v1/config', '/v1/config', '/v1/batch']);
+  } finally {
+    vi.useRealTimers();
+  }
 });
