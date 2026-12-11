@@ -1,6 +1,6 @@
 {
   "name": "@tasalio/browser",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Tasalio for the browser: errors, product analytics, web analytics, web vitals and session replay.",
   "keywords": ["tasalio", "analytics", "error-tracking", "session-replay", "web-vitals", "browser"],
   "homepage": "https://tasalio.com/docs/install/browser",

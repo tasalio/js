@@ -1,5 +1,13 @@
 # @tasalio/tanstack-start
 
+## 0.4.1
+
+### Patch Changes
+
+- Updated dependencies [dc7c2dc]
+  - @tasalio/browser@0.4.1
+  - @tasalio/node@0.4.1
+
 ## 0.4.0
 
 ### Patch Changes
