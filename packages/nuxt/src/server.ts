@@ -39,13 +39,13 @@ export default function plugin(nitroApp: NitroApp): void {
   };
   const header = (event: Event, n: string) => event.req?.headers.get(n) ?? event.node?.req.headers[n];
   const all = (event: Event): Iterable<[string, unknown]> => (event.req?.headers as unknown as Iterable<[string, string]>) ?? Object.entries(event.node?.req.headers ?? {});
+  const named = (event: Event, next: Next) => next().then((out) => (route(event), out));
   const scoped = (event: Event, next: Next): unknown =>
     c.als?.getStore()
-      ? next()
+      ? named(event, next)
       : c.request({ method: event.req?.method ?? event.method ?? 'GET', url: event.req?.url ?? event.path ?? '/', headers: (n) => header(event, n), all: () => all(event) }, async (finish) => {
           try {
-            const out = await next();
-            route(event);
+            const out = await named(event, next);
             finish(out instanceof Response ? out.status : (event.res?.status ?? event.node?.res.statusCode ?? 200));
             return out;
           } catch (error) {
@@ -59,6 +59,8 @@ export default function plugin(nitroApp: NitroApp): void {
   else if (nitroApp.h3App) {
     const handler = nitroApp.h3App.handler;
     nitroApp.h3App.handler = (event) => scoped(event, () => handler(event)) as Promise<unknown>;
+    // h3 v1 sends the response inside its handler, before the wrapper above sees it return.
+    nitroApp.hooks.hook('beforeResponse', route);
   }
   nitroApp.hooks.hook('error', (error: Error, ctx?: { event?: Event }) => report(error, ctx?.event));
   // Nitro's own `event.waitUntil` exists on long-running servers too; only the platform's means the process may freeze.
