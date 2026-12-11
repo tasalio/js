@@ -208,9 +208,9 @@ export class BrowserClient extends DeviceClient {
    * A simple request: `text/plain`, the key and the compression in the query and no other header, so the
    * browser sends no preflight. A page on its way out skips gzip, which is asynchronous and may not finish in time.
    */
-  async send(path: string, body: string, compress: boolean, keepalive = false) {
-    const zipped = compress && body.length >= 1024 && !keepalive && document.visibilityState !== 'hidden' ? await gzip(body) : null;
-    return post(this.fetch, this.keyed(this.o.host + path, !!zipped), { body: zipped ?? body, headers: { 'Content-Type': 'text/plain' }, referrerPolicy: 'strict-origin', keepalive }, this.o.requestTimeoutMs);
+  send(path: string, body: string, compress: boolean, keepalive = false) {
+    const request = (zipped: Uint8Array<ArrayBuffer> | null): [string, RequestInit] => [this.keyed(this.o.host + path, !!zipped), { body: zipped ?? body, headers: { 'Content-Type': 'text/plain' }, referrerPolicy: 'strict-origin', keepalive }];
+    return post(this.fetch, compress && body.length >= 1024 && !keepalive && document.visibilityState !== 'hidden' ? gzip(body).then(request) : request(null), this.o.requestTimeoutMs);
   }
 
   /** `sendBeacon` outlives the page, within what the page exit left of its budget. Never past a custom transport. */
@@ -269,11 +269,7 @@ export class BrowserClient extends DeviceClient {
 
   /** Marks this tab open in its sessionStorage; a duplicated tab finds the mark copied and takes its own id. */
   private mark(): void {
-    try {
-      sessionStorage.setItem('tsl_tab_open', '1');
-    } catch {
-      // no session storage
-    }
+    attempt(() => sessionStorage.setItem('tsl_tab_open', '1'), undefined);
   }
 
   queueChanged(gone?: Entry): void {

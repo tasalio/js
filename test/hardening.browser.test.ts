@@ -729,6 +729,31 @@ it('someone who clicked on a page left before the recorder loaded is there on th
   }
 });
 
+it('session replay: a segment still compressing at page hide is parked, and the next page of the session sends it', async () => {
+  document.body.innerHTML = '<p>parked page</p>';
+  const activation = vi.spyOn(Navigator.prototype, 'userActivation', 'get').mockReturnValue({ hasBeenActive: true, isActive: false });
+  try {
+    const first = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+    await vi.waitFor(() => expect(sdk.getReplayId()).toBeTruthy());
+    const id = sdk.getReplayId();
+    dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+    expect(sessionStorage.getItem('tsl_replay_buffer')).toContain('parked page');
+    await tick(100);
+    await first.c.close(0);
+    expect(segments(first.ingest)).toEqual([]);
+    delete (globalThis as { __tasalio__?: unknown }).__tasalio__;
+
+    const second = start({ integrations: [replay({ sampleRate: 1, minimumDurationMs: 0 })] });
+    await vi.waitFor(() => expect(sdk.getReplayId()).toBe(id));
+    await sdk.flush();
+    expect(segments(second.ingest).map((s) => s['seq'])).toEqual([0]);
+    expect(second.ingest.requests.find((r) => r.path === '/v1/replay')!.text).toContain('parked page');
+  } finally {
+    activation.mockRestore();
+    document.body.innerHTML = '';
+  }
+});
+
 // Last in the file: the click's activation lasts as long as the document.
 it('someone who clicked while the recorder loaded is there: segment 0 goes without a second click', async () => {
   document.body.innerHTML = '<button>buy</button>';
@@ -746,6 +771,34 @@ it('someone who clicked while the recorder loaded is there: segment 0 goes witho
 });
 
 describe('bug fixes', () => {
+  it('data-tasalio-404 is read once the page has painted: a router renders its 404 page after the route changes', async () => {
+    const { ingest } = start({ defaultIntegrations: false, integrations: [sdk.pageviews()] });
+    await tick();
+    const back = location.pathname;
+    history.pushState(null, '', '/missing');
+    document.body.innerHTML = '<h1 data-tasalio-404>Not found</h1>';
+    await sdk.flush();
+    history.replaceState(null, '', back);
+    document.body.innerHTML = '';
+    expect(events(ingest, '$pageview').map((e) => (e['payload'] as Props)['$not_found'])).toEqual([undefined, true]);
+  });
+
+  it('compressing counts against the request deadline: a gzip that never finishes ends the send at the deadline', async () => {
+    const { c, ingest } = start({ requestTimeoutMs: 300 });
+    const Gzip = globalThis.CompressionStream;
+    globalThis.CompressionStream = class {
+      readable = new ReadableStream();
+      writable = new WritableStream();
+    } as unknown as typeof CompressionStream;
+    try {
+      const reply = await Promise.race([c.send('/v1/batch', JSON.stringify({ pad: 'x'.repeat(2000) }), true), tick(3000).then(() => 'still compressing')]);
+      expect(reply).toMatchObject({ status: 0 });
+      expect(ingest.requests.filter((r) => r.path === '/v1/batch')).toEqual([]);
+    } finally {
+      globalThis.CompressionStream = Gzip;
+    }
+  });
+
   it('a route change: $engagement belongs to the page left, which is the next page view\'s referrer', async () => {
     const { ingest } = start({ defaultIntegrations: false, integrations: [sdk.pageviews()] });
     await tick(20);
@@ -790,6 +843,7 @@ describe('bug fixes', () => {
     apply(c, { services: { web: false, events: false }, event_sample_rate: 0.2 });
     expect(c.o.eventSampleRate).toBe(0.2);
     sdk.page();
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
     sdk.identify('u1');
     apply(c, { services: { events: true } });
     expect(c.o.eventSampleRate).toBe(1);

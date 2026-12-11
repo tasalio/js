@@ -3,24 +3,27 @@ import type { Reply } from './dispatcher';
 import { timer } from './util';
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+type Outgoing = [url: string, init: RequestInit];
 
 const NONE: Reply = { status: 0, body: null, retryAfter: 0, categories: '' };
 export const isHtml = (type: string | null | undefined): boolean => /^\s*text\/html\b/i.test(type ?? '');
 
 /**
- * One request under one deadline that covers compression, the request and reading the body (spec 15.2).
- * Never follows a redirect, never throws.
+ * One request under one deadline that covers compression, the request and reading the body (spec 15.2): `request`
+ * may still be compressing. Never follows a redirect, never throws.
  */
-export async function post(fetch: Fetch, url: string, init: RequestInit, timeoutMs: number): Promise<Reply> {
-  const abort = typeof AbortController === 'function' ? new AbortController() : undefined;
+export async function post(fetch: Fetch, request: Outgoing | Promise<Outgoing>, timeoutMs: number): Promise<Reply> {
+  const abort = new AbortController();
   let expire!: () => void;
   const deadline = new Promise<Reply>((resolve) => (expire = () => resolve(NONE)));
   const t = timer(() => {
-    abort?.abort();
+    abort.abort();
     expire();
   }, timeoutMs);
   const attempt = (async (): Promise<Reply> => {
-    const res = await fetch(url, { ...init, method: 'POST', redirect: 'manual', credentials: 'omit', ...(abort ? { signal: abort.signal } : {}) });
+    // A request ready now goes now: a page on its way out may not get another turn.
+    const [url, init] = Array.isArray(request) ? request : await request;
+    const res = await fetch(url, { ...init, method: 'POST', redirect: 'manual', credentials: 'omit', signal: abort.signal });
     if (res.type === 'opaqueredirect') return { ...NONE, status: 307 };
     const text = await res.text().catch(() => '');
     let body: unknown = null;

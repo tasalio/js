@@ -520,17 +520,22 @@ export function flushIfServerless(context?: { waitUntil?(p: Promise<unknown>): v
   return flushAfter(G.__tasalio_node__, [context]);
 }
 
+type Callback<R> = (error?: unknown, result?: R) => void;
+
 /**
  * AWS Lambda: each invocation in its own scope, continuing the trace and identity of an HTTP event's headers
- * (API Gateway, a function URL, an ALB), its error reported, its records flushed before it returns.
+ * (API Gateway, a function URL, an ALB), its error reported, its records flushed before it returns. An async handler
+ * and one that takes a callback alike.
  */
-export function wrapHandler<E, C, R>(handler: (event: E, context: C) => R | Promise<R>): (event: E, context: C) => Promise<R> {
-  return (event, context) =>
+export function wrapHandler<E, C, R>(handler: (event: E, context: C) => R | Promise<R>): (event: E, context: C) => Promise<R>;
+export function wrapHandler<E, C, R>(handler: (event: E, context: C, callback: Callback<R>) => void): (event: E, context: C, callback: Callback<R>) => void;
+export function wrapHandler<E, C, R>(handler: (event: E, context: C, callback: Callback<R>) => unknown) {
+  const run = (event: E, call: () => unknown) =>
     enterScope(async () => {
       const headers = (event as { headers?: unknown } | null)?.headers;
       if (isObj(headers)) scopeFromRequest({ headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v as string])) });
       try {
-        return await handler(event, context);
+        return (await call()) as R;
       } catch (error) {
         captureException(error, { handled: false, mechanism: 'framework' });
         throw error;
@@ -539,6 +544,9 @@ export function wrapHandler<E, C, R>(handler: (event: E, context: C) => R | Prom
         if (c) await drain(c);
       }
     });
+  if (handler.length < 3) return (event: E, context: C) => run(event, () => (handler as (event: E, context: C) => unknown)(event, context));
+  return (event: E, context: C, callback: Callback<R>) =>
+    void run(event, () => new Promise((resolve, reject) => handler(event, context, (error, result) => (error ? reject(error) : resolve(result))))).then((r) => callback(null, r), callback);
 }
 /**
  * The job as a heartbeat (spec section 11): it checks in to the handle the app gave its name in `handles` (or a

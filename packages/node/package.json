@@ -165,6 +165,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "peerDependencies": {
+    "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/auto-instrumentations-node": "*",
     "@opentelemetry/exporter-logs-otlp-http": "*",
     "@opentelemetry/exporter-trace-otlp-http": "*",
@@ -175,6 +176,9 @@
     "winston": ">=3"
   },
   "peerDependenciesMeta": {
+    "@opentelemetry/api": {
+      "optional": true
+    },
     "@opentelemetry/sdk-node": {
       "optional": true
     },
@@ -201,6 +205,7 @@
     }
   },
   "devDependencies": {
+    "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/auto-instrumentations-node": "^0.83.1",
     "@opentelemetry/exporter-logs-otlp-http": "^0.302.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",

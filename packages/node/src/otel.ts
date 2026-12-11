@@ -32,13 +32,15 @@ export function exporterConfig(options: { key?: string; host?: string } = {}) {
 /**
  * One call for OpenTelemetry: starts Tasalio, then the OpenTelemetry Node SDK with the default
  * instrumentations (http, fetch, pg, mysql2, mongodb, redis, Prisma, pino, GraphQL and more) exporting
- * to Tasalio. Needs `@opentelemetry/sdk-node`, `@opentelemetry/exporter-trace-otlp-http`,
+ * to Tasalio. Errors, events and logs then carry OpenTelemetry's trace and span ids, and OpenTelemetry alone makes the
+ * SERVER and CLIENT spans. Needs `@opentelemetry/api`, `@opentelemetry/sdk-node`, `@opentelemetry/exporter-trace-otlp-http`,
  * `@opentelemetry/exporter-logs-otlp-http` and `@opentelemetry/auto-instrumentations-node`.
  */
 export async function register(options: NodeOptions & { instrumentations?: unknown[] } = {}): Promise<{ shutdown(): Promise<void> }> {
   const { instrumentations, ...rest } = options;
   const c = getClient() ?? init({ ...rest, traces: false });
-  const [{ NodeSDK }, { OTLPTraceExporter }, { OTLPLogExporter }, logs, auto] = await Promise.all([
+  const [api, { NodeSDK }, { OTLPTraceExporter }, { OTLPLogExporter }, logs, auto] = await Promise.all([
+    import('@opentelemetry/api'),
     import('@opentelemetry/sdk-node'),
     import('@opentelemetry/exporter-trace-otlp-http'),
     import('@opentelemetry/exporter-logs-otlp-http'),
@@ -54,5 +56,9 @@ export async function register(options: NodeOptions & { instrumentations?: unkno
     instrumentations: (instrumentations ?? [auto!.getNodeAutoInstrumentations({ '@opentelemetry/instrumentation-fs': { enabled: false } })]) as never,
   });
   sdk.start();
+  c.otel = () => {
+    const s = api.trace.getSpanContext(api.context.active());
+    return s && api.isSpanContextValid(s) ? { t: s.traceId, s: s.spanId, sampled: (s.traceFlags & api.TraceFlags.SAMPLED) !== 0 } : undefined;
+  };
   return sdk;
 }

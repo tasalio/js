@@ -1,6 +1,7 @@
 export type Persistence = 'localStorage+cookie' | 'cookie' | 'localStorage' | 'memory';
 
 import type { Store } from '@tasalio/core/device';
+import { attempt } from '@tasalio/core/util';
 
 const memory = (): Store => {
   const m = new Map<string, string>();
@@ -11,29 +12,8 @@ function local(): Store | null {
   try {
     const s = window.localStorage;
     if (!s) return null;
-    return {
-      get: (k) => {
-        try {
-          return s.getItem(k);
-        } catch {
-          return null;
-        }
-      },
-      set: (k, v) => {
-        try {
-          s.setItem(k, v);
-        } catch {
-          // full or blocked: the value lives in memory for this page
-        }
-      },
-      del: (k) => {
-        try {
-          s.removeItem(k);
-        } catch {
-          // blocked storage has nothing to remove
-        }
-      },
-    };
+    // Full or blocked storage reads nothing and keeps nothing.
+    return { get: (k) => attempt(() => s.getItem(k), null), set: (k, v) => attempt(() => s.setItem(k, v), undefined), del: (k) => attempt(() => s.removeItem(k), undefined) };
   } catch {
     return null;
   }

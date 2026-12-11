@@ -128,6 +128,8 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, pr
   let sending = Promise.resolve();
   let timer: ReturnType<typeof setInterval> | undefined;
   const offs: Array<() => void> = [];
+  /** Segments handed to `send` and still compressing, by seq: a page hide parks them with what is buffered. */
+  const pending = new Map<number, [lines: string[], counts: typeof n, urls: string[], bytes: number]>();
 
   const save = () => ss.set(STATE, mode && { s: session, tab: c.tab, id, seq, t: started, m: mode, slow, i: interacted });
   const url = (href: string) => {
@@ -281,11 +283,15 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, pr
     };
     const text = lines.join('\n');
     const size = bytes;
+    const k = seq;
+    pending.set(k, [lines, n, urls, bytes]);
     clear();
     seq++;
     save();
     sending = sending.then(async () => {
       const zipped = await gzip(text);
+      // Parked at page hide meanwhile: the next page sends it.
+      if (!pending.delete(k)) return;
       if (!zipped) return void c.log.debug('replay: a segment could not be compressed and was dropped');
       await deliver(new Blob([JSON.stringify(meta), '\n', zipped], { type: 'text/plain' }), size);
     }).catch(() => undefined);
@@ -390,16 +396,17 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, pr
     start();
   };
 
-  if (mode === 'buffer') {
+  const unpark = () => {
     const parked = ss.get(PARKED);
     ss.set(PARKED, undefined);
     if (parked?.['s'] === session && parked['tab'] === c.tab && parked['id'] === id && Array.isArray(parked['lines'])) {
-      lines = parked['lines'] as string[];
+      lines = (parked['lines'] as string[]).concat(lines);
       bytes = lines.reduce((s, l) => s + size(l), 0);
       if (isObj(parked['n'])) n = parked['n'] as typeof n;
       urls = Array.isArray(parked['u']) ? (parked['u'] as string[]) : [];
     }
-  }
+  };
+  unpark();
   // A buffer that may never be sent names no replay to a backend, nor to getReplayId().
   if (mode === 'session') c.replayId = id;
   excluded = blocked();
@@ -409,12 +416,26 @@ export function record(c: BrowserClient, o: ReplaySettings, sampled: boolean, pr
   // A session buffering since an unsampled page records once a page samples it, keeping the buffered minute.
   if (mode === 'buffer' && sampled) convert();
 
+  /** What has not gone out moves to the session's storage, synchronously: a request started now may not outlive the page. */
   const onPark = () => {
-    if (mode === 'buffer' && bytes && bytes <= 512 << 10) ss.set(PARKED, { s: session, tab: c.tab, id, lines, n, u: urls });
+    const parts = [...pending.values(), [lines, n, urls, bytes] as const];
+    const kept = parts.flatMap((p) => p[0]);
+    if (!mode || !kept.length || parts.reduce((s, p) => s + p[3], 0) > 512 << 10) return;
+    for (const [, counts] of pending.values()) for (const key in counts) n[key as keyof typeof n] += counts[key as keyof typeof n];
+    ss.set(PARKED, { s: session, tab: c.tab, id, lines: kept, n, u: [...new Set(parts.flatMap((p) => p[2]))].slice(0, 25) });
+    // The parked segments go again under the first one's seq.
+    if (pending.size) seq = pending.keys().next().value!;
+    pending.clear();
+    clear();
+    save();
   };
+  // Back from the back/forward cache, the page goes on with what it parked.
+  const onShow = (e: PageTransitionEvent) => e.persisted && unpark();
   addEventListener('pagehide', onPark);
+  addEventListener('pageshow', onShow);
   offs.push(
     () => removeEventListener('pagehide', onPark),
+    () => removeEventListener('pageshow', onShow),
     c.on('hide', () => void flush()),
     c.on('flush', (also) => (also as Promise<void>[] | undefined)?.push(flush())),
     c.on('capture', (r) => {

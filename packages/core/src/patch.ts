@@ -68,15 +68,7 @@ function run(req: Outgoing): { headers: Record<string, string>; done: Array<(sta
   return { headers, done };
 }
 
-const finish = (done: Array<(status: number, ms: number) => void>, status: number, started: number) => {
-  for (const fn of done) {
-    try {
-      fn(status, Date.now() - started);
-    } catch {
-      // as above
-    }
-  }
-};
+const finish = (done: Array<(status: number, ms: number) => void>, status: number, started: number) => each(done, status, Date.now() - started);
 
 function patch(): void {
   if (patched) return;

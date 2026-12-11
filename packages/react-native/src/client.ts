@@ -187,11 +187,17 @@ export class MobileClient extends DeviceClient {
     return false;
   }
 
-  async send(path: string, body: string, compress: boolean) {
-    const zipped = compress && body.length >= 1024 ? await gzip(body) : null;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` };
-    if (zipped) headers['Content-Encoding'] = 'gzip';
-    return post(this.fetch, this.o.host + path, { body: zipped ?? body, headers }, this.o.requestTimeoutMs);
+  send(path: string, body: string, compress: boolean) {
+    return post(
+      this.fetch,
+      (async (): Promise<[string, RequestInit]> => {
+        const zipped = compress && body.length >= 1024 ? await gzip(body) : null;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` };
+        if (zipped) headers['Content-Encoding'] = 'gzip';
+        return [this.o.host + path, { body: zipped ?? body, headers }];
+      })(),
+      this.o.requestTimeoutMs,
+    );
   }
 
   queueChanged(gone?: Entry): void {

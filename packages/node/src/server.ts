@@ -160,6 +160,8 @@ export class ServerClient extends Core {
   zip: (text: string) => Promise<Uint8Array | null>;
   /** Paths that get a scope but no SERVER span, such as a framework's static files. */
   ignorePath?: (path: string) => boolean;
+  /** OpenTelemetry's active span, set by `register()`: records join it, and OpenTelemetry makes the SERVER and CLIENT spans. */
+  otel?: () => Trace | undefined;
   private spans = new Map<string, number>();
   private pings: Promise<unknown> = Promise.resolve();
   private waiting = 0;
@@ -261,6 +263,10 @@ export class ServerClient extends Core {
     return this.als?.getStore() ?? this.global;
   }
 
+  override trace(scope: Scope): Trace {
+    return this.otel?.() ?? scope.trace;
+  }
+
   actor(scope: Scope, call: Props = {}): Actor | null {
     const out: Actor = {};
     for (const [opt, key, own] of [['userId', 'user_id', scope.user], ['deviceId', 'device_id', scope.device], ['sessionId', 'session_id', scope.session]] as const) {
@@ -283,12 +289,18 @@ export class ServerClient extends Core {
   }
 
   send(path: string, body: string, compress: boolean): Promise<Reply> {
-    return (async () => {
-      const zipped = compress && body.length >= 1024 ? await this.zip(body) : null;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` };
-      if (zipped) headers['Content-Encoding'] = 'gzip';
-      return this.quietly(() => post(this.fetch, this.o.host + path, { body: (zipped ?? body) as BodyInit, headers }, this.o.requestTimeoutMs));
-    })();
+    return this.quietly(() =>
+      post(
+        this.fetch,
+        (async (): Promise<[string, RequestInit]> => {
+          const zipped = compress && body.length >= 1024 ? await this.zip(body) : null;
+          const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${this.o.key}`, 'User-Agent': `${this.lib}/${this.version}` };
+          if (zipped) headers['Content-Encoding'] = 'gzip';
+          return [this.o.host + path, { body: (zipped ?? body) as BodyInit, headers }];
+        })(),
+        this.o.requestTimeoutMs,
+      ),
+    );
   }
 
   private quietly<T>(fn: () => T): T {
@@ -382,8 +394,8 @@ export class ServerClient extends Core {
         severityText: level.toLowerCase(),
         body: { stringValue: cut(body, OTLP_BODY + SLACK) },
         attributes: attrs(shaped),
-        traceId: scope.trace.t,
-        spanId: scope.trace.s,
+        traceId: this.trace(scope).t,
+        spanId: this.trace(scope).s,
       };
       this.submit('log', record, this.o['beforeSendLog']);
     });
@@ -434,7 +446,8 @@ export class ServerClient extends Core {
   startSpan<T>(name: string, fn: () => T, options: SpanOptions = {}): T {
     const parent = this.scope();
     const child = fork(parent);
-    child.trace = { ...sample(parent.trace, this.o.tracesSampleRate), s: hex(8), p: parent.trace.s };
+    const up = sample(this.trace(parent), this.o.tracesSampleRate);
+    child.trace = { ...up, s: hex(8), p: up.s };
     const live: Live = { trace: child.trace, name: str(name), kind: options.kind ?? 1, start: now(), attributes: isObj(options.attributes) ? options.attributes : {} };
     const end = (error?: unknown) => {
       live.error = error !== undefined;
@@ -494,7 +507,7 @@ export class ServerClient extends Core {
     if (all) Object.defineProperty(request, 'headers', { enumerable: true, get: () => this.guard('headers', () => this.headers(all())) });
     const scope = this.adopt(this.fresh(), req.headers, request);
     const live: Live = { trace: scope.trace, name: '', kind: 2, start: now(), attributes: {} };
-    let done = this.guard('ignorePath', () => this.ignorePath?.(path)) === true || BOT.test(str(req.headers('user-agent') ?? ''));
+    let done = !!this.otel || this.guard('ignorePath', () => this.ignorePath?.(path)) === true || BOT.test(str(req.headers('user-agent') ?? ''));
     const finish = (status: number, route?: string) => {
       if (done) return;
       done = true;
@@ -519,7 +532,7 @@ export class ServerClient extends Core {
     if (!scope) return '';
     const esc = (v: string) => v.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
     const bag = baggage({ device_id: scope.device, session_id: scope.session });
-    return `<meta name="traceparent" content="${esc(traceparent(scope.trace))}">${bag ? `\n<meta name="baggage" content="${esc(bag)}">` : ''}`;
+    return `<meta name="traceparent" content="${esc(traceparent(this.trace(scope)))}">${bag ? `\n<meta name="baggage" content="${esc(bag)}">` : ''}`;
   }
 
   /** `traceparent` and `baggage` for an outgoing request, or nothing when `url` is not a target. */
@@ -535,9 +548,9 @@ export class ServerClient extends Core {
       // a relative or unreadable url gets no span attribute
     }
     return {
-      headers: targeted ? { traceparent: traceparent(span.trace), ...(bag ? { baggage: bag } : {}), ...(span.trace.ts ? { tracestate: span.trace.ts } : {}) } : undefined,
+      headers: targeted ? { ...(this.otel ? {} : { traceparent: traceparent(span.trace), ...(span.trace.ts ? { tracestate: span.trace.ts } : {}) }), ...(bag ? { baggage: bag } : {}) } : undefined,
       done: (status) => {
-        if (this.ingest(url)) return;
+        if (this.ingest(url) || this.otel) return;
         span.name = method;
         span.error = status === 0 || status >= 500;
         span.attributes = { 'http.request.method': method, 'server.address': host, 'url.full': reduceUrl(url), 'http.response.status_code': status || undefined };
@@ -591,8 +604,8 @@ export class ServerClient extends Core {
       output,
       environment: this.o.environment,
       release: this.o.release || undefined,
-      traceId: scope.trace.t,
-      spanId: scope.trace.s,
+      traceId: this.trace(scope).t,
+      spanId: this.trace(scope).s,
       eventId: o.eventId || undefined,
       monitor: isObj(o.monitor) ? o.monitor : undefined,
     });
@@ -602,7 +615,7 @@ export class ServerClient extends Core {
   /** Up to 3 attempts, 1 s then 2 s apart, before the next ping goes: a start never lands after its finish. */
   private async deliver(handle: string, name: string, url: string, init: { body: string; headers: Record<string, string> }): Promise<boolean> {
     for (let attempt = 0; !this.gone.has(handle); attempt++) {
-      const reply = await this.quietly(() => post(this.fetch, url, init, this.o.requestTimeoutMs));
+      const reply = await this.quietly(() => post(this.fetch, [url, init], this.o.requestTimeoutMs));
       const status = reply.status;
       if (status >= 200 && status < 300) {
         const why = isObj(reply.body) ? reply.body['config_refused'] : undefined;

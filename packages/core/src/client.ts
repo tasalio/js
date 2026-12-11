@@ -4,7 +4,7 @@ import { Log } from './log';
 import { clean } from './normalize';
 import { scrub, type KeyEntry } from './redact';
 import { COMMON, patterns, resolve, type CommonOptions, type Integration, type Pattern } from './options';
-import type { Scope } from './scope';
+import type { Scope, Trace } from './scope';
 import { describeDrop, parseTraits, validId } from './traits';
 import { bytes, iso, isObj, mono, sampled, str, uuid, within, type Props } from './util';
 
@@ -137,6 +137,10 @@ export abstract class Core {
   abstract actor(scope: Scope, call?: Props): Actor | null;
   abstract setUser(scope: Scope, user: unknown): void;
   abstract send(path: string, body: string, gzip: boolean): Promise<Reply>;
+  /** The trace and span a record in `scope` joins. */
+  trace(scope: Scope): Trace {
+    return scope.trace;
+  }
   /** Per-record context, such as the page in a browser. */
   context(_scope: Scope): Props {
     return {};
@@ -318,7 +322,7 @@ export function track(c: Core, name: unknown, properties?: unknown, options?: un
     }
     const context = landed ?? { ...c.context(scope), ...(scope.route ? { $route: scope.route } : {}) };
     const payload = c.clean({ ...scope.props, ...(isObj(properties) ? properties : {}) }, MAX_PROPS - Object.keys(context).length - 5);
-    const record: Props = { name, event_id: eventId(call['eventId']), timestamp: stamp(call['timestamp']), ...who, trace_id: scope.trace.t, span_id: scope.trace.s, payload, context };
+    const record: Props = { name, event_id: eventId(call['eventId']), timestamp: stamp(call['timestamp']), ...who, trace_id: c.trace(scope).t, span_id: c.trace(scope).s, payload, context };
     c.submit('event', record, c.o.beforeTrack, c.o.eventSampleRate, who.user_id ?? who.device_id);
   });
 }

@@ -632,6 +632,47 @@ it("logs through the OpenTelemetry exporter go through redactedKeys, keeping the
   expect(Object.fromEntries(record.attributes.map((a) => [a.key, a.value.stringValue]))).toEqual({ 'user.id': 'u1', 'session.id': 's1', 'device.id': 'd1', api_token: '[Filtered]', internal_code: '[Filtered]', route: '/a' });
 });
 
+it('with register() and no incoming traceparent, an error joins the OpenTelemetry SERVER span, the only SERVER span sent', async () => {
+  const bodies: string[] = [];
+  const ingest = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (b: Buffer) => chunks.push(b)).on('end', () => {
+      const raw = Buffer.concat(chunks);
+      if (req.url === '/v1/traces') bodies.push((req.headers['content-encoding'] === 'gzip' ? gunzipSync(raw) : raw).toString());
+      res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+    });
+  });
+  await new Promise<void>((r) => ingest.listen(0, '127.0.0.1', r));
+  const { createRequire } = await import('node:module');
+  const { HttpInstrumentation } = createRequire(createRequire(import.meta.url).resolve('@opentelemetry/auto-instrumentations-node'))('@opentelemetry/instrumentation-http');
+  const api = await import('@opentelemetry/api');
+  sdk.init({ key: 'tsl_sk_test', host: `http://127.0.0.1:${(ingest.address() as AddressInfo).port}`, transport, processHandlers: false, contextLines: 0 });
+  const { register } = await import('../src/otel');
+  // The OpenTelemetry API keeps the first global provider and context manager, and an earlier register() set them.
+  api.trace.disable();
+  api.context.disable();
+  const instrumentation = new HttpInstrumentation();
+  const otel = await register({ instrumentations: [instrumentation] });
+  // OpenTelemetry patches a module as it is required, as an app's own http is after register().
+  createRequire(import.meta.url)('node:http');
+  const app = http.createServer((_req, res) => (sdk.captureException(new Error('boom')), res.end('ok')));
+  await new Promise<void>((r) => app.listen(0, '127.0.0.1', r));
+  try {
+    await (await fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/x`)).text();
+    await sdk.flush();
+  } finally {
+    instrumentation.disable();
+    await otel.shutdown();
+    app.close();
+    ingest.close();
+  }
+  const server = bodies.flatMap((b) => JSON.parse(b).resourceSpans.flatMap((r: { scopeSpans: { spans: { kind: number; traceId: string }[] }[] }) => r.scopeSpans.flatMap((s) => s.spans))).filter((s: { kind: number }) => s.kind === 2);
+  const error = (sent.find((s) => s.path === '/v1/errors')!.body['errors'] as { trace_id: string }[])[0]!;
+  expect(server).toHaveLength(1);
+  expect(error.trace_id).toBe(server[0].traceId);
+  expect(spans().filter((s) => s['kind'] === 2)).toEqual([]);
+});
+
 describe('logger hooks (spec section 9)', () => {
   type Record_ = { body: { stringValue: string }; severityText: string; severityNumber: number; traceId: string; attributes: { key: string; value: Record<string, unknown> }[] };
   const logs = () => sent.filter((s) => s.path === '/v1/logs').flatMap((s) => (s.body as { resourceLogs: { scopeLogs: { logRecords: Record_[] }[] }[] }).resourceLogs[0]!.scopeLogs[0]!.logRecords);
@@ -944,6 +985,15 @@ it('a Lambda invocation continues the trace and identity of its HTTP event\'s he
   await handler({ headers: { Traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01', baggage: 'tasalio.device_id=d-lambda' } }, {});
   await sdk.flush();
   expect(events().find((e) => e['name'] === 'lambda')).toMatchObject({ trace_id: '4bf92f3577b34da6a3ce929d0e0e4736', device_id: 'd-lambda' });
+});
+
+it('a callback-style Lambda handler is wrapped too: its result reaches the callback, in the trace of its event\'s headers', async () => {
+  start();
+  const handler = sdk.wrapHandler((_event: unknown, _context: unknown, callback: (error?: unknown, result?: string) => void) => (sdk.track('lambda callback'), callback(null, 'done')));
+  const result = await new Promise((r) => handler({ headers: { Traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' } }, {}, (error, value) => r([error, value])));
+  await sdk.flush();
+  expect(result).toEqual([null, 'done']);
+  expect(events().find((e) => e['name'] === 'lambda callback')).toMatchObject({ trace_id: '4bf92f3577b34da6a3ce929d0e0e4736' });
 });
 
 it('a long-lived process reads the config again after its max-age, so a lifted pause ends without a restart', async () => {

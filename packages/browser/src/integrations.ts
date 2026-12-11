@@ -23,20 +23,19 @@ export function selector(el: Element | null): string {
 
 const visible = () => document.visibilityState !== 'hidden';
 
+const waiting = new Set<() => void>();
 /**
  * Runs `fn` after the next paint, so an input handler costs the interaction nothing (spec section 27), or at once
- * when the page is hidden and paints no more. The returned function runs it now, if it has not run.
+ * when the page is hidden and paints no more. `painted` runs what still waits now, as a page on its way out must.
  */
 function afterPaint(fn: () => void): () => void {
-  let run: (() => void) | undefined = fn;
-  const go = () => {
-    run?.();
-    run = undefined;
-  };
+  const go = () => void (waiting.delete(go) && fn());
+  waiting.add(go);
   if (visible() && typeof requestAnimationFrame === 'function') requestAnimationFrame(() => timer(go, 0));
   else timer(go, 0);
   return go;
 }
+const painted = () => waiting.forEach((go) => go());
 
 /** What replay masks, a click's text leaves out too: `tsl-mask`, form fields, and `mask_all_text` and `mask_selectors` from the project. */
 function masked(c: BrowserClient, el: Element): boolean {
@@ -72,8 +71,8 @@ export const pageviews = (): Integration =>
       since = visible() ? now() : 0;
     };
     const report = () => {
+      painted();
       tick();
-      measure?.();
       // The page being left: by now a route change has put the next one's address in `location`.
       if (c.pv && engaged > 0) track(c, '$engagement', { $pageview_id: c.pv, $engaged_ms: Math.round(engaged), $scroll_depth: depth }, undefined, 'web', shown);
       engaged = 0;
@@ -90,23 +89,27 @@ export const pageviews = (): Integration =>
       depth = 0;
       // The first view continues the trace the page started with, a server-rendered one included.
       if (!firstView) c.retrace();
-      shown = c.context();
-      const props: Props = { $pageview_id: c.pv, $navigation_type: type };
-      if (document.querySelector('[data-tasalio-404]')) props['$not_found'] = true;
-      // With cookielessMode never nothing leaves before optIn(): the landing page view waits, as it was at load (spec section 17).
-      if (c.consent !== 'granted' && c.o['cookielessMode'] === 'never') landing ??= [props, c.context(), now()];
-      else track(c, '$pageview', props, undefined, 'web');
+      shown = { ...c.context(), $route: c.page.route };
+      const seen: Seen = [{ $pageview_id: c.pv, $navigation_type: type }, shown, now()];
+      // A router renders the page after the route changes: its 404 mark is there once the page has painted.
+      afterPaint(() => {
+        if (document.querySelector('[data-tasalio-404]')) seen[0]['$not_found'] = true;
+        // With cookielessMode never nothing leaves before optIn(): the landing page view waits, as it was at load (spec section 17).
+        if (c.consent !== 'granted' && c.o['cookielessMode'] === 'never') landing ??= seen;
+        else send(seen);
+      });
     };
-    let landing: [props: Props, context: Props, at: number] | undefined;
+    type Seen = [props: Props, context: Props, at: number];
+    const send = ([props, context, timestamp]: Seen) => track(c, '$pageview', props, { timestamp }, 'web', context);
+    let landing: Seen | undefined;
     const land = (consent: unknown) => {
       if (consent !== 'granted' || !landing) return;
-      const [props, context, timestamp] = landing;
+      send(landing);
       landing = undefined;
-      track(c, '$pageview', props, { timestamp }, 'web', context);
     };
     c.view = view;
     const first = () => {
-      const nav = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
+      const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
       view(nav?.type ?? 'navigate');
     };
     const prerendering = (document as { prerendering?: boolean }).prerendering;
@@ -130,7 +133,7 @@ export const pageviews = (): Integration =>
     addEventListener('scroll', onScroll, { passive: true });
     const onShow = (e: PageTransitionEvent) => e.persisted && view('back_forward_cache');
     addEventListener('pageshow', onShow);
-    const off = [c.on('hide', report), c.on('consent', land), onNavigate(() => c.routed || view('route'))];
+    const off = [c.on('hide', report), c.on('flush', painted), c.on('consent', land), onNavigate(() => c.routed || view('route'))];
     return () => {
       off.forEach((f) => f());
       document.removeEventListener('visibilitychange', onVisible);
@@ -230,17 +233,12 @@ export const clicks = (): Integration =>
         if (watchers.delete(o) && lastActivity < t) report();
       }, 2500);
     };
-    const pending = new Set<() => void>();
-    const later = (fn: () => void) => {
-      const run = afterPaint(() => (pending.delete(run), fn()));
-      pending.add(run);
-    };
     addEventListener('scroll', activity, { capture: true, passive: true });
     const quiet: [EventTarget, string][] = [[document, 'selectionchange'], [document, 'visibilitychange'], [globalThis, 'blur'], [globalThis, 'pagehide']];
     for (const [on, type] of quiet) on.addEventListener(type, activity);
-    const offs = [onNavigate(activity), onRequest(() => void activity()), c.on('hide', () => pending.forEach((run) => run()))];
+    const offs = [onNavigate(activity), onRequest(() => void activity()), c.on('hide', painted)];
     const onClick = (e: MouseEvent) => {
-      const first = e.composedPath?.()[0] ?? e.target;
+      const first = e.composedPath()[0] ?? e.target;
       const target = first instanceof Element ? first : null;
       if (!target) return;
       const tagged = target.closest('[data-tasalio-event]');
@@ -268,7 +266,7 @@ export const clicks = (): Integration =>
       const auto = c.o['autocapture'] && el !== target.ownerDocument.body;
       // The selector and the text are read after the paint this click is waiting for.
       if (rage || auto)
-        later(() => {
+        afterPaint(() => {
           if (rage && !repeats(el) && !String(getSelection() ?? '')) track(c, '$rageclick', { $selector: selector(el), $text: text(c, el) }, { timestamp: t }, true);
           if (auto) track(c, '$autocapture', { $selector: selector(el), $event_type: 'click', $tag: el.tagName.toLowerCase() }, { timestamp: t }, true);
         });
