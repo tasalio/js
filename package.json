@@ -20,13 +20,13 @@
     "@arethetypeswrong/cli": "^0.18.5",
     "@changesets/cli": "^3.1.0",
     "@tasalio/core": "workspace:*",
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.6.11",
     "@vitest/browser-playwright": "5.1.2",
     "acorn": "8.19.0",
     "esbuild": "^0.28.2",
     "playwright": "1.65.2",
     "tsup": "^9.0.0",
-    "typescript": "^6.0.3",
+    "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
 }

@@ -9,7 +9,7 @@
     "@sveltejs/adapter-node": "^6.0.6",
     "@sveltejs/kit": "^3.4.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
-    "svelte": "^5.60.0",
+    "svelte": "^5.60.2",
     "vite": "^8.4.1"
   }
 }
