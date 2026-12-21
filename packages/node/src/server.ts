@@ -1,8 +1,9 @@
 import { Core, track as coreTrack, identify as coreIdentify, traits, type Actor } from '@tasalio/core/client';
 import { remoteConfig } from '@tasalio/core/config';
-import type { Category, Reply, Route } from '@tasalio/core/dispatcher';
+import type { Category, Reply } from '@tasalio/core/dispatcher';
 import { capture, captureMessage as coreMessage, installNoise, type Hint } from '@tasalio/core/errors';
 import { gzip, post, type Fetch } from '@tasalio/core/http';
+import { decide, logsRoute, rejected } from '@tasalio/core/otlp';
 import { BOTS, OTLP_BODY, OTLP_LONG_VALUE, SLACK } from '@tasalio/core/limits';
 import { clean, reducePath, reduceUrl } from '@tasalio/core/normalize';
 import { FILTERED, OWN_IDS, redactText, scrubTelemetry, sensitive, SPAN_URLS } from '@tasalio/core/redact';
@@ -215,30 +216,15 @@ export class ServerClient extends Core {
       }),
     });
     const scope = JSON.stringify({ name: lib, version: VERSION });
-    const otlp = (path: string, outer: string, inner: string, field: string, rejectedKey: string): Route => ({
-      path,
-      cats: [path === '/v1/logs' ? 'log' : 'span'],
-      max: 1000,
-      q: [],
-      otlp: {
-        wrap: (parts) => `{"${outer}":[{"resource":${resource},"${inner}":[{"scope":${scope},"${field}":[${parts}]}]}]}`,
-        decide: (r) => {
-          const s = r.status;
-          if (s >= 200 && s < 300) return { action: 'drop', wait: 0, code: 'ok' };
-          if (s === 0 || s === 429 || s === 502 || s === 503 || s === 504) return { action: 'retry', wait: 0, code: s ? `http_${s}` : 'network' };
-          if (s === 413) return { action: 'split', wait: 0, code: 'http_413' };
-          // A monthly cap, a full disk or a key without the otlp scope: each ends or costs nothing to ask again (spec section 15.3).
-          if (s === 403) return { action: 'hold', wait: 3600, code: 'http_403' };
-          return { action: s === 401 ? 'shutdown' : 'drop', wait: 0, code: `http_${s}` };
-        },
-        rejected: (body) => {
-          const p = isObj(body) ? (body['partialSuccess'] ?? body['partial_success']) : undefined;
-          return isObj(p) ? Number(p[rejectedKey] ?? 0) || 0 : 0;
-        },
-      },
-    });
-    if (this.o.logs) d.routes.push(otlp('/v1/logs', 'resourceLogs', 'scopeLogs', 'logRecords', 'rejectedLogRecords'));
-    if (this.o.traces) d.routes.push(otlp('/v1/traces', 'resourceSpans', 'scopeSpans', 'spans', 'rejectedSpans'));
+    if (this.o.logs) d.routes.push(logsRoute('/v1/logs', resource, scope));
+    if (this.o.traces)
+      d.routes.push({
+        path: '/v1/traces',
+        cats: ['span'],
+        max: 1000,
+        q: [],
+        otlp: { wrap: (parts) => `{"resourceSpans":[{"resource":${resource},"scopeSpans":[{"scope":${scope},"spans":[${parts}]}]}]}`, decide, rejected: rejected('rejectedSpans') },
+      });
     this.on('flush', (also) => (also as Promise<unknown>[] | undefined)?.push(this.pings));
     this.start(defaults);
   }

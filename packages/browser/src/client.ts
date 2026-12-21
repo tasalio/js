@@ -30,6 +30,8 @@ export interface BrowserOptions extends DeviceOptions {
   botUserAgents?: string[];
   /** Rewrites the page URL every record carries, after the SDK reduced it; return it unchanged to keep it. */
   pageUrl?: (url: string) => string;
+  /** `false` never sends console lines as logs, even once the project keeps them. */
+  logs?: boolean;
 }
 
 const SCHEMA = { respectDoNotTrack: 'b', crossSubdomainCookie: 'b', autocapture: 'b', pageUrl: 'f' } as const;

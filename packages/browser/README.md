@@ -23,8 +23,9 @@ identify('user-42', { email: 'a@b.co' });
 | `@tasalio/browser/angular` | `bootstrapApplication(App, { providers: [provideTasalio({ key }), provideRouter(routes)] })`: starts Tasalio, reports what reaches Angular's `ErrorHandler`, and sends page views by route template (`/users/:id`). Angular 18+ |
 | `@tasalio/browser/replay` | `init({ integrations: [replay({ sampleRate: 0.1, onErrorSampleRate: 1 })] })`; the recorder loads on demand |
 | `@tasalio/browser/web-vitals` | `init({ integrations: [webVitals()] })`: LCP, INP (with the blocking script), CLS, FCP, TTFB |
+| `@tasalio/browser/console-logs` | `init({ integrations: [consoleLogs()] })`: console lines become logs of the session once the project turns on Keep browser console lines; at most 1,000 a page view, redacted as breadcrumbs are |
 
-`replay()` and `webVitals()` go in `init`'s `integrations`, or into a client that is already running with `addIntegration(webVitals())`.
+`replay()`, `webVitals()` and `consoleLogs()` go in `init`'s `integrations`, or into a client that is already running with `addIntegration(webVitals())`.
 
 Typed events: `declare module '@tasalio/browser' { interface TasalioEvents { signed_up: { plan: string } } }`.
 
@@ -42,7 +43,7 @@ Typed events: `declare module '@tasalio/browser' { interface TasalioEvents { sig
 | `flush()`, `close(timeoutMs)` | Send what is queued now; stop. Page exit sends by itself |
 | `getUserId()` | The identified user: `undefined` before `identify()`, after `reset()` and while consent is withheld |
 | `getDeviceId()`, `getSessionId()`, `getReplayId()` | To join your own data |
-| `addIntegration(integration)` | Adds `replay()` or `webVitals()` after `init` |
+| `addIntegration(integration)` | Adds `replay()`, `webVitals()` or `consoleLogs()` after `init` |
 
 ## Options
 
