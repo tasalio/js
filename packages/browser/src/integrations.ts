@@ -31,7 +31,7 @@ const waiting = new Set<() => void>();
 function afterPaint(fn: () => void): () => void {
   const go = () => void (waiting.delete(go) && fn());
   waiting.add(go);
-  if (visible() && typeof requestAnimationFrame === 'function') requestAnimationFrame(() => timer(go, 0));
+  if (visible()) requestAnimationFrame(() => timer(go, 0));
   else timer(go, 0);
   return go;
 }

@@ -149,8 +149,8 @@ export class Ingest {
       const report = (j['client_report'] as Props | undefined)?.['discarded'];
       if (Array.isArray(report)) this.reports.push(...report);
     }
-    else if (rec.path === '/v1/logs' || rec.path === '/v1/traces') {
-      const [outer, inner, field] = rec.path === '/v1/logs' ? ['resourceLogs', 'scopeLogs', 'logRecords'] : ['resourceSpans', 'scopeSpans', 'spans'];
+    else if (rec.path === '/v1/logs' || rec.path === '/v1/console' || rec.path === '/v1/traces') {
+      const [outer, inner, field] = rec.path === '/v1/traces' ? ['resourceSpans', 'scopeSpans', 'spans'] : ['resourceLogs', 'scopeLogs', 'logRecords'];
       for (const rl of (j[outer] as Props[]) ?? []) {
         const resource = flat((rl['resource'] as Props)?.['attributes']);
         for (const sl of (rl[inner] as Props[]) ?? [])

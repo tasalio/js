@@ -37,12 +37,16 @@
       "import": { "types": "./dist/web-vitals.d.ts", "default": "./dist/web-vitals.js" },
       "require": { "types": "./dist/web-vitals.d.cts", "default": "./dist/web-vitals.cjs" }
     },
+    "./console-logs": {
+      "import": { "types": "./dist/console-logs.d.ts", "default": "./dist/console-logs.js" },
+      "require": { "types": "./dist/console-logs.d.cts", "default": "./dist/console-logs.cjs" }
+    },
     "./tasalio.min.js": "./dist/tasalio.min.js",
     "./tasalio-replay.min.js": "./dist/tasalio-replay.min.js",
     "./sri.json": "./dist/sri.json",
     "./package.json": "./package.json"
   },
-  "typesVersions": { "*": { "react": ["./dist/react.d.cts"], "vue": ["./dist/vue.d.cts"], "angular": ["./dist/angular.d.cts"], "replay": ["./dist/replay.d.cts"], "web-vitals": ["./dist/web-vitals.d.cts"] } },
+  "typesVersions": { "*": { "react": ["./dist/react.d.cts"], "vue": ["./dist/vue.d.cts"], "angular": ["./dist/angular.d.cts"], "replay": ["./dist/replay.d.cts"], "web-vitals": ["./dist/web-vitals.d.cts"], "console-logs": ["./dist/console-logs.d.cts"] } },
   "files": ["dist", "README.md", "LICENSE"],
   "scripts": {
     "build": "rm -rf dist && tsup",
