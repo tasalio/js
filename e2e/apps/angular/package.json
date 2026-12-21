@@ -5,7 +5,7 @@
   "dependencies": {
     "@angular/common": "^22.3.0",
     "@angular/compiler": "^22.3.0",
-    "@angular/core": "^22.3.0",
+    "@angular/core": "^22.3.3",
     "@angular/platform-browser": "^22.3.0",
     "@angular/router": "^22.3.0",
     "@tasalio/browser": "workspace:*",
