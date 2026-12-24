@@ -54,7 +54,7 @@
     "@vercel/otel": { "optional": true }
   },
   "devDependencies": {
-    "@types/react": "^19.0.0",
+    "@types/react": "^19.3.4",
     "@vercel/otel": "^2.3.0",
     "react": "^19.3.1"
   },
