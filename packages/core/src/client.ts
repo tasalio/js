@@ -6,7 +6,7 @@ import { scrub, type KeyEntry } from './redact';
 import { COMMON, patterns, resolve, type CommonOptions, type Integration, type Pattern } from './options';
 import type { Scope, Trace } from './scope';
 import { describeDrop, parseTraits, validId } from './traits';
-import { bytes, iso, isObj, mono, sampled, str, uuid, within, type Props } from './util';
+import { bytes, iso, isObj, mono, obj, sampled, str, uuid, within, type Props } from './util';
 
 export interface Actor {
   user_id?: string;
@@ -87,7 +87,7 @@ export abstract class Core {
     schema: Record<string, 'b' | 'n' | 'r' | 's' | 'f' | 'a' | 'o' | 'x'> = {},
     defaults: Props = {},
   ) {
-    const opts = isObj(input) ? input : {};
+    const opts = obj(input);
     if (isObj(opts['logger'])) this.log = new Log(opts['debug'] === true, opts['logger'] as never);
     this.o = resolve(input, { ...COMMON, ...schema }, { ...DEFAULTS, ...defaults }, this.log) as unknown as Resolved;
     this.log.verbose = this.o.debug;
@@ -314,14 +314,14 @@ export function track(c: Core, name: unknown, properties?: unknown, options?: un
     }
     if (!c.allowed('event')) return;
     const scope = c.scope();
-    const call = isObj(options) ? options : {};
+    const call = obj(options);
     const who = c.actor(scope, call);
     if (!who) {
       c.log.warn(`"${name}" not sent: invalid user or device id`);
       return d.count('invalid', 'event');
     }
     const context = landed ?? { ...c.context(scope), ...(scope.route ? { $route: scope.route } : {}) };
-    const payload = c.clean({ ...scope.props, ...(isObj(properties) ? properties : {}) }, MAX_PROPS - Object.keys(context).length - 5);
+    const payload = c.clean({ ...scope.props, ...obj(properties) }, MAX_PROPS - Object.keys(context).length - 5);
     const record: Props = { name, event_id: eventId(call['eventId']), timestamp: stamp(call['timestamp']), ...who, trace_id: c.trace(scope).t, span_id: c.trace(scope).s, payload, context };
     c.submit('event', record, c.o.beforeTrack, c.o.eventSampleRate, who.user_id ?? who.device_id);
   });
@@ -336,7 +336,7 @@ export function traits(c: Core, user: string | undefined, ops: { $set?: unknown;
   const nulls = [ops.$set, ops.$set_once].flatMap((m) => (isObj(m) ? Object.keys(m).filter((k) => m[k] === null) : []));
   if (nulls.length) c.log.warn(`null traits refused (${nulls}); use unsetTraits`);
   const scope = c.scope();
-  const who = c.actor(scope, isObj(call) ? call : {});
+  const who = c.actor(scope, obj(call));
   if (!who) return d.count('invalid', 'identify');
   const id = user ?? who.user_id;
   if (!id && !who.device_id) return c.log.warn('traits need a known user or device');

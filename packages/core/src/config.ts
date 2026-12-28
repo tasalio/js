@@ -1,6 +1,6 @@
 import type { Core } from './client';
 import type { Category } from './dispatcher';
-import { isObj, str, within, type Props } from './util';
+import { isObj, obj, str, within, type Props } from './util';
 
 const newer = (want: string, have: string): boolean => {
   const a = want.split(/[.-]/).map(Number);
@@ -9,15 +9,19 @@ const newer = (want: string, have: string): boolean => {
   return false;
 };
 
+/** Stands in for a config not read yet, or that could not be: what the project hides is not known, so nothing is recorded and all text is masked. */
+export const UNREAD: Props = { replay: { enabled: false, mask_all_text: true } };
+
 /**
  * Reads `GET /v1/config` in the background (spec section 22). The server can turn things down or fill what the
  * code left unset; it never raises what the code set.
  */
 export function remoteConfig(c: Core, get: (url: string) => Promise<Response>): Promise<Props> {
-  const load = get(`${c.o.host}/v1/config`).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
-  return within(load, c.o.requestTimeoutMs, {}).then((body) => {
-    c.guard('remote config', () => apply(c, isObj(body) ? body : {}));
-    return isObj(body) ? body : {};
+  const load = get(`${c.o.host}/v1/config`).then((r): unknown => r.ok && r.json()).catch(() => 0);
+  return within(load, c.o.requestTimeoutMs, 0).then((body) => {
+    const read = isObj(body) ? body : UNREAD;
+    c.guard('remote config', () => apply(c, read));
+    return read;
   });
 }
 
@@ -47,7 +51,7 @@ export function apply(c: Core, body: Props): void {
     c.d = d;
     c.paused = undefined;
   }
-  const services = isObj(body['services']) ? body['services'] : {};
+  const services = obj(body['services']);
   for (const [name, cats] of Object.entries(PRODUCTS)) {
     c.o[name] = services[name] !== false && own[name];
     if (services[name] === false) d.remove(d.routes.flatMap((r) => r.q).filter((e) => cats.includes(e.c)));

@@ -1,5 +1,5 @@
 import { track } from '@tasalio/core/client';
-import { remoteConfig } from '@tasalio/core/config';
+import { remoteConfig, UNREAD } from '@tasalio/core/config';
 import { DEVICE_DEFAULTS, DeviceClient, type DeviceOptions, type Saved } from '@tasalio/core/device';
 import type { Entry } from '@tasalio/core/dispatcher';
 import { BOTS } from '@tasalio/core/limits';
@@ -51,7 +51,7 @@ export class BrowserClient extends DeviceClient {
   pv = '';
   /** The context of the document's first page view, which its web vitals carry. */
   first?: Props;
-  remote: Props = {};
+  remote: Props = UNREAD;
   /** Set by the pageviews integration; router integrations call it once a route resolves. */
   view?: (type: string) => void;
   /** A router integration owns page views, so history changes alone do not send them. */

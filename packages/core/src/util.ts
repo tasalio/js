@@ -1,6 +1,8 @@
 export type Props = Record<string, unknown>;
 
 export const isObj = (v: unknown): v is Props => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** The value when it is an object, else an empty one. */
+export const obj = (v: unknown): Props => (isObj(v) ? v : {});
 
 export const now = (): number => Date.now();
 

@@ -1,4 +1,4 @@
-import { isObj, str } from './util';
+import { obj, str } from './util';
 
 export type Action = 'drop' | 'retry' | 'split' | 'hold' | 'shutdown' | 'degrade';
 
@@ -27,7 +27,7 @@ export interface From {
 
 /** spec/fixtures/responses.json as a function. */
 export function decide(status: number, body: unknown, retryAfter = 0, rateLimitCategories = '', from: From = {}): Decision {
-  const b = isObj(body) ? body : {};
+  const b = obj(body);
   const code = str(b['error'] ?? b['message'] ?? '') || (status ? `http_${status}` : 'network');
   if (status === 0) return { action: 'retry', wait: 0, code };
   const redirect = status >= 300 && status < 400;

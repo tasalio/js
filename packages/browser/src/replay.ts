@@ -1,5 +1,5 @@
 import type { Integration } from '@tasalio/core/options';
-import { fnv, isObj, type Props } from '@tasalio/core/util';
+import { fnv, obj, type Props } from '@tasalio/core/util';
 import type { BrowserClient } from './client';
 
 export interface ReplayOptions {
@@ -75,8 +75,8 @@ export const replay = (options: ReplayOptions = {}): Integration => ({
     };
     const begin = async () => {
       await c.ready;
-      const r: Props = isObj(c.remote['replay']) ? c.remote['replay'] : {};
-      const services = isObj(c.remote['services']) ? c.remote['services'] : {};
+      const r: Props = obj(c.remote['replay']);
+      const services = obj(c.remote['services']);
       // A prerendered page is recorded once someone sees it.
       if ((document as { prerendering?: boolean }).prerendering) await new Promise((r) => document.addEventListener('prerenderingchange', r, { once: true }));
       const session = c.actor().session_id;

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { nativeFetch } from '../packages/core/src/patch';
 import * as sdk from '../packages/browser/src/index';
+import { clicks } from '../packages/browser/src/integrations';
 import { replay } from '../packages/browser/src/replay';
 import { apply } from '../packages/core/src/config';
 import { reactRouter } from '../packages/browser/src/react';
@@ -225,6 +226,8 @@ describe('clicks (spec section 8)', () => {
 
   it('a dead click waits 2.5 seconds, and is none for a new tab, a download, a keyboard or modifier click, a link that leaves, a form submit or a no-capture element', async () => {
     const { c, ingest } = start({ defaultIntegrations: false });
+    // A click's text is left out until the project's settings are read.
+    await c.ready;
     c.use(sdk.clicks());
     clock();
     // Built before the first click: adding an element is a change to the page.
@@ -394,6 +397,19 @@ it('replay masks the words in attributes where it masks text, and links keep onl
   expect(text).toContain('"href":"https://other.test/*"');
   expect(text).toContain('"aria-label":"*******"');
   for (const clear of ['"title":"Pricing"', '"aria-label":"Start free"', '"data-plan":"team"', `"href":"${location.origin}/pricing"`]) expect(text).toContain(clear);
+  document.body.innerHTML = '';
+});
+
+it('without the project\'s settings nothing is recorded and click text is masked: what they hide is not known', async () => {
+  document.body.innerHTML = '<button class="save">Dana Okafor</button><button class="tsl-unmask">Pricing</button>';
+  const { c, ingest } = start({ integrations: [clicks(), replay({ sampleRate: 1, minimumDurationMs: 0 })] }, new Ingest([], { status: 500 }));
+  await c.ready;
+  await tick(300);
+  for (const el of document.querySelectorAll('button')) for (let i = 0; i < 4; i++) await userEvent.click(el);
+  await tick(300);
+  await sdk.flush();
+  const text = events(ingest, '$rageclick').map((e) => (e['payload'] as Props)['$text']);
+  expect({ text, recorded: ingest.requests.filter((r) => r.path === '/v1/replay').length }).toEqual({ text: ['', 'Pricing'], recorded: 0 });
   document.body.innerHTML = '';
 });
 
