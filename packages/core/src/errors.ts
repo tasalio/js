@@ -2,7 +2,7 @@ import { eventId, stamp, type CallOptions, type Core } from './client';
 import { BROWSER_NOISE, DENY_MESSAGES, MAX_EXCEPTIONS, MAX_FRAME_STRING, MAX_FRAMES, MAX_MESSAGE, MAX_STACK_RAW, MAX_TYPE, NON_APP_SCHEMES, SLACK } from './limits';
 import { FILTERED, reducePath, sensitive, tagValue } from './normalize';
 import { matches } from './options';
-import { cut, isObj, mono, now, str, type Props } from './util';
+import { cut, isObj, mono, now, obj, str, type Props } from './util';
 
 export interface Frame {
   file: string;
@@ -192,7 +192,7 @@ export function capture(c: Core, error: unknown, hint: Hint = {}, message?: stri
         if (c.seen.has(error)) return '';
         c.seen.add(error);
       }
-      const h: Hint = isObj(hint) ? hint : {};
+      const h = obj(hint) as Hint;
       const scope = c.scope();
       const { list, synthetic } = message === undefined ? exceptions(error) : { list: [{ type: 'Message', value: cut(message, MAX_MESSAGE + SLACK), stack: [] } as Exception], synthetic: true };
       if (message !== undefined) list[0]!.stack = parseStack(new Error().stack).filter((f) => f.in_app);
@@ -236,7 +236,7 @@ export function capture(c: Core, error: unknown, hint: Hint = {}, message?: stri
 }
 
 export function captureMessage(c: Core, message: unknown, level?: unknown, hint?: unknown): string {
-  const h = isObj(level) ? level : isObj(hint) ? hint : {};
+  const h = isObj(level) ? level : obj(hint);
   const lvl = typeof level === 'string' ? level : h['level'] ?? 'info';
   return typeof message === 'string' && message ? capture(c, undefined, { ...h, level: lvl }, message) : (c.log.warn('captureMessage needs a message'), '');
 }

@@ -7,7 +7,7 @@ import { addBreadcrumb } from '@tasalio/core/scope';
 import { baggage, propagates, traceparent } from '@tasalio/core/trace';
 import { consoleCrumbs } from '@tasalio/core/scope';
 import { onNavigate, onRequest, unzoned } from '@tasalio/core/patch';
-import { attempt, cut, isObj, now, str, timer, uuid, type Props } from '@tasalio/core/util';
+import { attempt, cut, isObj, now, obj, str, timer, uuid, type Props } from '@tasalio/core/util';
 import { here, type BrowserClient } from './client';
 
 const integration = (name: string, setup: (c: BrowserClient) => void | (() => void)): Integration => ({ name, setup: setup as Integration['setup'] });
@@ -40,7 +40,7 @@ const painted = () => waiting.forEach((go) => go());
 /** What replay masks, a click's text leaves out too: `tsl-mask`, form fields, and `mask_all_text` and `mask_selectors` from the project. */
 function masked(c: BrowserClient, el: Element): boolean {
   if (el.closest('.tsl-mask,.tsl-block,input,textarea,select,[contenteditable]')) return true;
-  const r = isObj(c.remote['replay']) ? c.remote['replay'] : {};
+  const r = obj(c.remote['replay']);
   if (r['mask_all_text'] === true) return !el.closest('.tsl-unmask');
   const list = Array.isArray(r['mask_selectors']) ? r['mask_selectors'].join(',') : '';
   // A selector the browser cannot read hides the text.
@@ -247,7 +247,7 @@ export const clicks = (): Integration =>
         for (const a of Array.from(tagged.attributes)) if (a.name.startsWith('data-tasalio-prop-')) props[a.name.slice(18)] = a.value;
         track(c, tagged.getAttribute('data-tasalio-event'), props);
       }
-      const web = isObj(c.remote['web']) ? c.remote['web'] : {};
+      const web = obj(c.remote['web']);
       const link = target.closest('a[href]') as HTMLAnchorElement | null;
       if (link && /^https?:/.test(link.href)) {
         const url = new URL(link.href);
